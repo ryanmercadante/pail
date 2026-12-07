@@ -1,0 +1,21 @@
+[package]
+name = "pail"
+version = "0.0.1"
+edition = "2024"
+publish = false
+
+[dependencies]
+# Rune is pre-release: pin a dev rev, and keep every patch below on the same rev.
+rune = { git = "https://github.com/anomalyco/rune", rev = "ed22520387e61be26f0c631ce08f2087a2ea3e75" }
+
+# Cargo doesn't inherit these from a git dependency. Copied from Rune's root Cargo.toml at the rev above.
+[patch.crates-io]
+winit = { git = "https://github.com/anomalyco/rune", rev = "ed22520387e61be26f0c631ce08f2087a2ea3e75" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "ed22520387e61be26f0c631ce08f2087a2ea3e75" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "ed22520387e61be26f0c631ce08f2087a2ea3e75" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "ed22520387e61be26f0c631ce08f2087a2ea3e75" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "ed22520387e61be26f0c631ce08f2087a2ea3e75" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "ed22520387e61be26f0c631ce08f2087a2ea3e75" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "ed22520387e61be26f0c631ce08f2087a2ea3e75" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "ed22520387e61be26f0c631ce08f2087a2ea3e75" }
+accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "ed22520387e61be26f0c631ce08f2087a2ea3e75" }
