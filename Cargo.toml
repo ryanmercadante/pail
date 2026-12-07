@@ -7,6 +7,7 @@ publish = false
 [dependencies]
 # Rune is pre-release: pin a dev rev, and keep every patch below on the same rev.
 rune = { git = "https://github.com/anomalyco/rune", rev = "ed22520387e61be26f0c631ce08f2087a2ea3e75" }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "ed22520387e61be26f0c631ce08f2087a2ea3e75" }
 
 # Cargo doesn't inherit these from a git dependency. Copied from Rune's root Cargo.toml at the rev above.
 [patch.crates-io]
