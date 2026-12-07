@@ -1,11 +1,13 @@
-//! Pail, step 3: hardcoded sandbox rows, one per status, in a resizable sidebar beside a floating
-//! detail card.
+//! Pail, step 4: hardcoded sandbox rows in a resizable sidebar; selecting one by click or arrow
+//! key shows its details in the floating card beside it.
 
 #![forbid(unsafe_code)]
 
+mod detail;
+mod sandbox;
 mod status;
 
-use rune::{AppSpec, Chrome, Cx, El, el};
+use rune::{AppSpec, Chrome, Cx, El, Key, KeyEvent, Mods, Tx};
 use rune_kit::Kit;
 use rune_kit::shell::{PaneState, Sidebar, SidebarRow, SplitView};
 
@@ -20,34 +22,56 @@ const INSET: f32 = 8.0;
 /// narrower than the widest sidebar plus the narrowest card.
 const MIN_WINDOW: (f32, f32) = (SIDEBAR_MAX + DETAIL_MIN + INSET, 400.0);
 
-/// Stand-ins until Pail reads sandboxes from Docker, as `(name, status)` with the status spelled
-/// as `sbx ls --json` reports it. The first name is long enough to overflow the sidebar.
-const SAMPLES: &[(&str, &str)] = &[
-    ("codex-docker-sandboxes-desktop-manager-experiment", "running"),
-    ("codex-pail", "stopped"),
-    ("codex-api-server", "creating"),
-    ("codex-website", "starting"),
-    ("codex-docs", "stopping"),
-    ("codex-data-pipeline", "failed"),
-    ("codex-scratch", "paused"),
-];
-
 struct State {
     /// Kept in points, so resizing the window leaves the sidebar's width alone.
     sidebar: PaneState,
+    /// By name, so a selection can outlive a refresh of the list.
+    selected: Option<String>,
 }
 
 fn init() -> State {
-    State { sidebar: PaneState::new(SIDEBAR_DEFAULT).range(SIDEBAR_MIN, SIDEBAR_MAX) }
+    State {
+        sidebar: PaneState::new(SIDEBAR_DEFAULT).range(SIDEBAR_MIN, SIDEBAR_MAX),
+        selected: sandbox::SAMPLES.first().map(|s| s.name.to_owned()),
+    }
+}
+
+/// Moves the selection `by` rows, stopping at the ends, or selects the first row when none is.
+fn step_selection(s: &mut State, by: isize) {
+    let rows = sandbox::SAMPLES;
+    let at = s.selected.as_deref().and_then(|name| rows.iter().position(|r| r.name == name));
+    let next = match at {
+        Some(i) => i.saturating_add_signed(by).min(rows.len().saturating_sub(1)),
+        None => 0,
+    };
+    s.selected = rows.get(next).map(|r| r.name.to_owned());
+}
+
+/// While the list has focus it moves the selection itself; this covers the arrows before
+/// anything has focus, such as right after launch.
+fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if tx.focused().is_some() || ev.mods != Mods::default() { return false }
+    match ev.key {
+        Key::Up => step_selection(s, -1),
+        Key::Down => step_selection(s, 1),
+        _ => return false,
+    }
+    true
 }
 
 fn view(s: &State, cx: &mut Cx<State>) -> El {
     let k = Kit::neutral(cx.system_dark());
-    let sidebar = SAMPLES.iter().fold(Sidebar::new().label("Sandboxes"), |list, &(name, state)| {
-        list.child(SidebarRow::new(name).trailing(status::badge(state, &k)).build(&k).key(name))
+    let selected = s.selected.as_deref().and_then(sandbox::find);
+    let sidebar = sandbox::SAMPLES.iter().fold(Sidebar::new().label("Sandboxes"), |list, sb| {
+        let name = sb.name;
+        let row = SidebarRow::new(name)
+            .trailing(status::badge(sb.status, &k))
+            .selected(s.selected.as_deref() == Some(name))
+            .on_select(move |s: &mut State, _: &mut Tx| s.selected = Some(name.to_owned()));
+        list.child(row.build(&k).key(name))
     });
     let sidebar = sidebar.build(&k);
-    SplitView::new(el().key("detail").w_full().h_full())
+    SplitView::new(detail::view(selected, &k))
         .sidebar(&s.sidebar, |s: &mut State| &mut s.sidebar, sidebar)
         .titlebar_inset(cx.titlebar_inset())
         .frame_inset(INSET)
@@ -55,11 +79,22 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .build(&k)
 }
 
-fn main() {
+/// The whole app, shared by `main` and the headless tests so both run the same spec.
+fn app() -> rune::App<State> {
+    let spec = AppSpec {
+        min_size: Some(MIN_WINDOW),
+        on_key: Some(on_key),
+        // Starting states for headless snapshots: `cargo run -- --snap out.png --scene empty`.
+        scenes: &[("empty", |s| s.selected = None), ("no-workspace", |s| s.selected = Some("shell-scratch".into()))],
+        ..AppSpec::new("Pail", (900.0, 600.0), init, view)
+    };
     // Content runs under the title bar; the traffic lights sit in the sidebar's top-left corner.
     let chrome = Chrome { full_size_content: true, traffic_lights: Some((16.0, 25.0)), drag_regions: true };
-    let spec = AppSpec { min_size: Some(MIN_WINDOW), ..AppSpec::new("Pail", (900.0, 600.0), init, view) };
-    rune::App::new(spec).chrome(chrome).run();
+    rune::App::new(spec).chrome(chrome)
+}
+
+fn main() {
+    app().run();
 }
 
 #[cfg(test)]
@@ -67,10 +102,10 @@ mod tests {
     use super::*;
     use rune::{Env, Runtime};
 
-    const LONG_NAME: &str = SAMPLES[0].0;
+    const LONG_NAME: &str = sandbox::SAMPLES[0].name;
 
     fn runtime(size: (f32, f32)) -> Runtime<State> {
-        let mut rt = Runtime::new(init(), view, size, Env { system_dark: true, scale: 2.0 });
+        let mut rt = app().headless_runtime(size, Env { system_dark: true, scale: 2.0 });
         settle(&mut rt);
         rt
     }
@@ -85,6 +120,31 @@ mod tests {
     }
 
     fn rect(rt: &Runtime<State>, key: &str) -> [f32; 4] { rt.presented(key).unwrap().0 }
+
+    /// The text drawn by the element whose path ends with `path`.
+    fn text_of(rt: &Runtime<State>, path: &str) -> Option<String> {
+        rt.elements().into_iter().find(|e| e.path.ends_with(&format!("/{path}")) || e.path == path).and_then(|e| e.text)
+    }
+
+    fn press(rt: &mut Runtime<State>, key: Key) {
+        rt.key(KeyEvent { key, mods: Mods::default() });
+        settle(rt);
+    }
+
+    fn click(rt: &mut Runtime<State>, key: &str) {
+        let (x, y) = rt.find(key).unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        settle(rt);
+    }
+
+    /// The card shows `sb`'s name, workspace and agent.
+    fn assert_shows(rt: &Runtime<State>, sb: &sandbox::Sandbox) {
+        assert_eq!(rt.state.selected.as_deref(), Some(sb.name));
+        assert_eq!(text_of(rt, "detail-name").as_deref(), Some(sb.name));
+        assert_eq!(text_of(rt, "detail-workspace/value").as_deref(), Some(sb.workspace.unwrap_or("None")));
+        assert_eq!(text_of(rt, "detail-agent/value").as_deref(), Some(sb.agent));
+    }
 
     fn drag_divider(rt: &mut Runtime<State>, dx: f32) {
         let (x, y) = rt.find("sidebar-grip").unwrap();
@@ -167,10 +227,59 @@ mod tests {
     fn every_sample_shows_its_whole_status() {
         let mut rt = runtime((900.0, 600.0));
         drag_divider(&mut rt, -(SIDEBAR_DEFAULT - SIDEBAR_MIN));
-        for (name, _) in SAMPLES {
+        for sb in sandbox::SAMPLES {
+            let name = sb.name;
             let [x, _, w, _] = rect(&rt, &format!("{name}/sandbox-status"));
             assert!(x + w <= SIDEBAR_MIN, "{name}'s status fits a {SIDEBAR_MIN}-point sidebar");
         }
+    }
+
+    #[test]
+    fn the_first_sandbox_starts_selected() {
+        let rt = runtime((900.0, 600.0));
+        assert_shows(&rt, &sandbox::SAMPLES[0]);
+    }
+
+    #[test]
+    fn clicking_a_row_shows_its_sandbox() {
+        let mut rt = runtime((900.0, 600.0));
+        for sb in [&sandbox::SAMPLES[3], &sandbox::SAMPLES[6], &sandbox::SAMPLES[1]] {
+            click(&mut rt, sb.name);
+            assert_shows(&rt, sb);
+        }
+    }
+
+    #[test]
+    fn arrow_keys_step_through_the_rows_before_anything_has_focus() {
+        let mut rt = runtime((900.0, 600.0));
+        press(&mut rt, Key::Down);
+        assert_shows(&rt, &sandbox::SAMPLES[1]);
+        press(&mut rt, Key::Up);
+        press(&mut rt, Key::Up);
+        assert_shows(&rt, &sandbox::SAMPLES[0]);
+        for _ in 0..20 { press(&mut rt, Key::Down); }
+        assert_shows(&rt, sandbox::SAMPLES.last().unwrap());
+    }
+
+    #[test]
+    fn arrow_keys_step_through_the_rows_after_a_click() {
+        let mut rt = runtime((900.0, 600.0));
+        click(&mut rt, sandbox::SAMPLES[2].name);
+        press(&mut rt, Key::Down);
+        assert_shows(&rt, &sandbox::SAMPLES[3]);
+        press(&mut rt, Key::Up);
+        press(&mut rt, Key::Up);
+        assert_shows(&rt, &sandbox::SAMPLES[1]);
+    }
+
+    #[test]
+    fn with_nothing_selected_the_card_says_so_and_down_selects_the_first_row() {
+        let mut rt = runtime((900.0, 600.0));
+        rt.update(|s, _| s.selected = None);
+        settle(&mut rt);
+        assert_eq!(text_of(&rt, "detail-empty").as_deref(), Some("No sandbox selected"));
+        press(&mut rt, Key::Down);
+        assert_shows(&rt, &sandbox::SAMPLES[0]);
     }
 
     #[test]
