@@ -3,8 +3,10 @@
 
 #![forbid(unsafe_code)]
 
-use rune::{AppSpec, Chrome, Cx, El, el, row, text};
-use rune_kit::{Kit, Loader};
+mod status;
+
+use rune::{AppSpec, Chrome, Cx, El, el};
+use rune_kit::Kit;
 use rune_kit::shell::{PaneState, Sidebar, SidebarRow, SplitView};
 
 const SIDEBAR_DEFAULT: f32 = 240.0;
@@ -30,32 +32,6 @@ const SAMPLES: &[(&str, &str)] = &[
     ("codex-scratch", "paused"),
 ];
 
-/// How a status reads at a glance. Docker documents only `running` and `stopped`; the in-between
-/// states and `failed` are names the CLI uses that a sandbox may pass through.
-#[derive(Debug, PartialEq)]
-enum Tone {
-    Running,
-    Busy,
-    Failed,
-    Idle,
-}
-
-fn tone(status: &str) -> Tone {
-    match status {
-        "running" => Tone::Running,
-        "creating" | "starting" | "stopping" | "removing" => Tone::Busy,
-        "failed" | "error" => Tone::Failed,
-        // `stopped`, and anything unrecognised, so a new status still shows quietly.
-        _ => Tone::Idle,
-    }
-}
-
-/// `running` reads as "Running".
-fn status_label(status: &str) -> String {
-    let mut chars = status.chars();
-    chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default()
-}
-
 struct State {
     /// Kept in points, so resizing the window leaves the sidebar's width alone.
     sidebar: PaneState,
@@ -65,25 +41,10 @@ fn init() -> State {
     State { sidebar: PaneState::new(SIDEBAR_DEFAULT).range(SIDEBAR_MIN, SIDEBAR_MAX) }
 }
 
-/// A sandbox's status as a mark and a label: a green dot while running, an amber turning ring
-/// while it changes state, a red dot when it failed, and a grey dot otherwise.
-fn status(status: &str, k: &Kit) -> El {
-    let dot = |color| el().size(6.0, 6.0).radius(3.0).fill(color);
-    let (mark, ink) = match tone(status) {
-        Tone::Running => (dot(k.c.success.icon), k.c.success.fg),
-        Tone::Busy => (Loader::new().size(10.0).color(k.c.warning.icon).build(k), k.c.warning.fg),
-        Tone::Failed => (dot(k.c.danger.icon), k.c.danger.fg),
-        Tone::Idle => (dot(k.c.text_faint), k.c.text_faint),
-    };
-    row().key("sandbox-status").gap(5.0).center_y()
-        .child(row().size(10.0, 10.0).center().child(mark))
-        .child(text(status_label(status)).font(k.ty.small).color(ink))
-}
-
 fn view(s: &State, cx: &mut Cx<State>) -> El {
     let k = Kit::neutral(cx.system_dark());
     let sidebar = SAMPLES.iter().fold(Sidebar::new().label("Sandboxes"), |list, &(name, state)| {
-        list.child(SidebarRow::new(name).trailing(status(state, &k)).build(&k).key(name))
+        list.child(SidebarRow::new(name).trailing(status::badge(state, &k)).build(&k).key(name))
     });
     let sidebar = sidebar.build(&k);
     SplitView::new(el().key("detail").w_full().h_full())
@@ -200,16 +161,6 @@ mod tests {
         }
         assert_eq!(rect(&rt, &format!("{LONG_NAME}/sandbox-status"))[2], status_wide[2], "the status keeps its full width");
         assert!(rect(&rt, &format!("{LONG_NAME}/label"))[2] < name_wide[2], "the name gives up the space");
-    }
-
-    #[test]
-    fn statuses_read_as_running_changing_failed_or_idle() {
-        assert_eq!(tone("running"), Tone::Running);
-        for s in ["creating", "starting", "stopping", "removing"] { assert_eq!(tone(s), Tone::Busy, "{s}"); }
-        assert_eq!(tone("failed"), Tone::Failed);
-        for s in ["stopped", "paused", "", "something-new"] { assert_eq!(tone(s), Tone::Idle, "{s}"); }
-        assert_eq!(status_label("running"), "Running");
-        assert_eq!(status_label(""), "");
     }
 
     #[test]
