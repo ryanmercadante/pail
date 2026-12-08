@@ -1,7 +1,7 @@
-//! Pail, step 6: finds Docker's `sbx` CLI in the background, then lists your sandboxes with
-//! `sbx ls` in a resizable sidebar. Selecting one shows its details in the floating card beside
-//! it. Until there's a sandbox to show, the card says why: no CLI, still loading, none yet, or a
-//! failed command.
+//! Pail, step 7: finds Docker's `sbx` CLI in the background, then lists your sandboxes with
+//! `sbx ls` in a resizable sidebar, again whenever the window comes to the front or on ⌘R.
+//! Selecting one shows its details in the floating card beside it. Until there's a sandbox to
+//! show, the card says why: no CLI, still loading, none yet, or a failed command.
 
 #![forbid(unsafe_code)]
 
@@ -15,7 +15,8 @@ mod status;
 
 use std::path::Path;
 
-use rune::{AppHandle, AppSpec, Chrome, Cx, El, Key, KeyEvent, Mods, Tx, text};
+use rune::machine::{Attempt, Seq};
+use rune::{AppHandle, AppSpec, Chrome, Cx, El, Key, KeyEvent, MenuItem, Mods, Tx, text};
 use rune_kit::Kit;
 use rune_kit::shell::{PaneState, Sidebar, SidebarRow, SplitView};
 
@@ -50,6 +51,10 @@ struct State {
     selected: Option<String>,
     cli: Cli,
     inventory: Inventory,
+    /// Fences background answers: only the latest check's or listing's answer lands, so a slow
+    /// older `sbx ls` can't overwrite a newer one.
+    checks: Seq,
+    listings: Seq,
     backend: Backend,
     /// Brings background answers back to the UI thread.
     handle: AppHandle<State>,
@@ -70,47 +75,67 @@ fn in_background<T: Send + 'static>(s: &State, name: &str, work: impl FnOnce() -
     .map_err(|e| format!("Couldn't start a background task: {e}"))
 }
 
+/// ⌘R and the window coming to the front: list again, or look for the CLI again when it wasn't
+/// ready, so installing it in Terminal and switching back is enough. Nothing while a check runs.
+fn refresh(s: &mut State) {
+    match s.cli {
+        Cli::Checking => {}
+        Cli::Ready { .. } => start_list(s),
+        Cli::Missing | Cli::Failed { .. } => start_check(s),
+    }
+}
+
 /// Looks for the CLI again, showing Checking until it answers, then lists the sandboxes.
 fn start_check(s: &mut State) {
     s.cli = Cli::Checking;
     s.inventory = Inventory::Loading;
-    let check = s.backend.check;
-    if let Err(message) = in_background(s, "sbx version", check, checked) {
+    // Drop any listing still out from before.
+    s.listings.next();
+    let (check, attempt) = (s.backend.check, s.checks.next());
+    if let Err(message) = in_background(s, "sbx version", move || (attempt, check()), checked) {
         s.cli = Cli::Failed { message };
     }
 }
 
-fn checked(s: &mut State, cli: Cli) {
+fn checked(s: &mut State, (attempt, cli): (Attempt, Cli)) {
+    if attempt != s.checks.current() { return }
     s.cli = cli;
     start_list(s);
 }
 
-/// Asks `sbx ls` for the sandboxes, once the CLI is ready.
+/// Asks `sbx ls` for the sandboxes, once the CLI is ready. A list already showing stays up until
+/// the answer replaces it.
 fn start_list(s: &mut State) {
     let Cli::Ready { path, .. } = &s.cli else { return };
-    s.inventory = Inventory::Loading;
-    let (list, path) = (s.backend.list, path.clone());
-    if let Err(message) = in_background(s, "sbx ls", move || list(&path), listed) {
+    let (list, path, attempt) = (s.backend.list, path.clone(), s.listings.next());
+    if !matches!(s.inventory, Inventory::Loaded(_)) {
+        s.inventory = Inventory::Loading;
+    }
+    if let Err(message) = in_background(s, "sbx ls", move || (attempt, list(&path)), listed) {
         s.inventory = Inventory::Failed(message);
     }
 }
 
-/// Keeps the selection while its sandbox is still listed, or else selects the first one.
-fn listed(s: &mut State, answer: Result<Vec<Sandbox>, String>) {
+/// Applies the latest listing. The selection stays while its sandbox is listed and clears when it
+/// goes. The first list to arrive selects its first sandbox.
+fn listed(s: &mut State, (attempt, answer): (Attempt, Result<Vec<Sandbox>, String>)) {
+    if attempt != s.listings.current() { return }
+    let first = !matches!(s.inventory, Inventory::Loaded(_));
     s.inventory = match answer {
         Ok(list) => Inventory::Loaded(list),
         Err(message) => Inventory::Failed(message),
     };
-    let rows = rows(s);
-    let kept = s.selected.as_deref().is_some_and(|name| rows.iter().any(|r| r.name == name));
-    if !kept {
-        s.selected = rows.first().map(|r| r.name.clone());
-    }
+    let rows = s.inventory.sandboxes();
+    s.selected = match s.selected.take() {
+        Some(name) if rows.iter().any(|r| r.name == name) => Some(name),
+        None if first => rows.first().map(|r| r.name.clone()),
+        _ => None,
+    };
 }
 
-/// Moves the selection `by` rows, stopping at the ends, or selects the first row when none is.
-/// False when there are no rows to move through.
-fn step_selection(s: &mut State, by: isize) -> bool {
+/// Moves the selection `by` rows, stopping at the ends, or selects the first row when none is,
+/// and scrolls it into view. False when there are no rows to move through.
+fn step_selection(s: &mut State, by: isize, tx: &mut Tx) -> bool {
     let rows = rows(s);
     if rows.is_empty() { return false }
     let at = s.selected.as_deref().and_then(|name| rows.iter().position(|r| r.name == name));
@@ -118,7 +143,9 @@ fn step_selection(s: &mut State, by: isize) -> bool {
         Some(i) => i.saturating_add_signed(by).min(rows.len() - 1),
         None => 0,
     };
-    s.selected = Some(rows[next].name.clone());
+    let name = rows[next].name.clone();
+    tx.scroll_into_view(name.clone());
+    s.selected = Some(name);
     true
 }
 
@@ -127,8 +154,8 @@ fn step_selection(s: &mut State, by: isize) -> bool {
 fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if tx.focused().is_some() || ev.mods != Mods::default() { return false }
     match ev.key {
-        Key::Up => step_selection(s, -1),
-        Key::Down => step_selection(s, 1),
+        Key::Up => step_selection(s, -1, tx),
+        Key::Down => step_selection(s, 1, tx),
         _ => false,
     }
 }
@@ -196,11 +223,16 @@ fn app_with(backend: Backend) -> rune::App<State> {
         selected: None,
         cli: Cli::Checking,
         inventory: Inventory::Loading,
+        checks: Seq::default(),
+        listings: Seq::default(),
         backend,
         handle,
     })
     // The first check starts once the window is up, so launch never waits on it.
     .on_ready(move |_| ready.update(|s, _| start_check(s)))
+    .on_focus(|s, focused, _| if focused { refresh(s) })
+    .menu_item(MenuItem::new("Refresh", |s, _| refresh(s)).id("refresh").menu("View")
+        .key_equivalent("cmd+r".parse().expect("a valid shortcut")))
 }
 
 /// A CLI that answered, for snapshots and tests.
@@ -211,7 +243,7 @@ fn sample_ready() -> Cli {
 /// The samples listed, with `selected` (or the first) selected.
 fn sample_scene(s: &mut State, selected: Option<&str>) {
     s.cli = sample_ready();
-    listed(s, Ok(sandbox::samples()));
+    listed(s, (s.listings.current(), Ok(sandbox::samples())));
     if let Some(name) = selected { s.selected = Some(name.into()) }
 }
 
@@ -283,13 +315,13 @@ mod tests {
 
     fn rect(rt: &Runtime<State>, key: &str) -> [f32; 4] { rt.presented(key).unwrap().0 }
 
-    /// The text drawn by the element whose keys end with `keys` (`"setup/title"`), ignoring the
-    /// unkeyed elements between them, which Rune's paths list as `#0`, `#1`, ...
+    /// The first text drawn by an element whose keys end with `keys` (`"setup/title"`), ignoring
+    /// the unkeyed elements between them, which Rune's paths list as `#0`, `#1`, ...
     fn text_of(rt: &Runtime<State>, keys: &str) -> Option<String> {
         let want: Vec<&str> = keys.split('/').collect();
         rt.elements().into_iter()
-            .find(|e| e.path.split('/').filter(|seg| !seg.starts_with('#')).collect::<Vec<_>>().ends_with(&want))
-            .and_then(|e| e.text)
+            .filter(|e| e.path.split('/').filter(|seg| !seg.starts_with('#')).collect::<Vec<_>>().ends_with(&want))
+            .find_map(|e| e.text)
     }
 
     fn press(rt: &mut Runtime<State>, key: Key) {
@@ -624,22 +656,104 @@ mod tests {
     }
 
     #[test]
-    fn a_new_list_keeps_the_selection_while_its_sandbox_is_still_there() {
-        let mut rt = runtime((900.0, 600.0));
-        click(&mut rt, &samples()[3].name);
-        rt.update(|s, _| listed(s, Ok(samples())));
-        settle(&mut rt);
-        assert_shows(&rt, &samples()[3]);
-
-        rt.update(|s, _| listed(s, Ok(samples().into_iter().skip(4).collect())));
-        settle(&mut rt);
-        assert_shows(&rt, &samples()[4]);
-    }
-
-    #[test]
     fn a_sandbox_with_two_workspaces_lists_both() {
         let mut rt = runtime((900.0, 600.0));
         click(&mut rt, "claude-api-server");
         assert_eq!(text_of(&rt, "detail-workspace/value").as_deref(), Some("/Users/dev/code/api-server\n/Users/dev/code/shared-protos"));
+    }
+
+    /// Brings the window to the front, as switching back to Pail does.
+    fn focus_window(rt: &mut Runtime<State>) {
+        rt.window_focus(false);
+        rt.window_focus(true);
+    }
+
+    /// Lists again, as ⌘R (View ▸ Refresh) does, and waits for the answer.
+    fn refresh_and_wait(rt: &mut Runtime<State>, done: impl Fn(&State) -> bool) {
+        rt.update(|s, _| refresh(s));
+        wait_until(rt, done);
+    }
+
+    #[test]
+    fn a_sandbox_stopped_elsewhere_shows_stopped_when_the_window_comes_back() {
+        static LISTED: Mutex<Vec<Sandbox>> = Mutex::new(Vec::new());
+        fn current(_: &Path) -> Result<Vec<Sandbox>, String> { Ok(LISTED.lock().unwrap().clone()) }
+        *LISTED.lock().unwrap() = samples();
+
+        let mut rt = launch_with((900.0, 600.0), Backend { check: sample_ready, list: current });
+        wait_until(&mut rt, loaded);
+        assert_eq!(text_of(&rt, "detail-sandbox/sandbox-status").as_deref(), Some("Running"));
+
+        LISTED.lock().unwrap()[0].status = "stopped".into();
+        focus_window(&mut rt);
+        wait_until(&mut rt, |s| s.inventory.sandboxes()[0].status == "stopped");
+        assert_eq!(text_of(&rt, "detail-sandbox/sandbox-status").as_deref(), Some("Stopped"));
+        assert_eq!(text_of(&rt, &format!("{LONG_NAME}/sandbox-status")).as_deref(), Some("Stopped"));
+    }
+
+    #[test]
+    fn the_selection_survives_a_refresh_and_clears_when_its_sandbox_goes() {
+        static LISTED: Mutex<Vec<Sandbox>> = Mutex::new(Vec::new());
+        fn current(_: &Path) -> Result<Vec<Sandbox>, String> { Ok(LISTED.lock().unwrap().clone()) }
+        *LISTED.lock().unwrap() = samples();
+        let third = samples()[3].clone();
+
+        let mut rt = launch_with((900.0, 600.0), Backend { check: sample_ready, list: current });
+        wait_until(&mut rt, loaded);
+        click(&mut rt, &third.name);
+        LISTED.lock().unwrap().push(Sandbox { name: "new-from-terminal".into(), ..Sandbox::default() });
+        refresh_and_wait(&mut rt, |s| s.inventory.sandboxes().len() == 8);
+        assert_shows(&rt, &third);
+        assert!(rt.find("new-from-terminal").is_some(), "a sandbox created elsewhere appears");
+
+        LISTED.lock().unwrap().retain(|sb| sb.name != third.name);
+        refresh_and_wait(&mut rt, |s| s.inventory.sandboxes().len() == 7);
+        assert_eq!(rt.state.selected, None, "the removed sandbox isn't selected");
+        assert!(rt.find(&third.name).is_none());
+        assert_eq!(text_of(&rt, "detail-empty").as_deref(), Some("No sandbox selected"));
+
+        refresh_and_wait(&mut rt, |s| s.inventory.sandboxes().len() == 7);
+        assert_eq!(rt.state.selected, None, "a later refresh doesn't pick a sandbox for you");
+    }
+
+    #[test]
+    fn a_slow_older_listing_never_replaces_a_newer_one() {
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        static HOLD_FIRST_REFRESH: Mutex<()> = Mutex::new(());
+        fn old_then_new(_: &Path) -> Result<Vec<Sandbox>, String> {
+            let call = CALLS.fetch_add(1, Ordering::SeqCst);
+            let named = |name: &str| Ok(vec![Sandbox { name: name.into(), ..Sandbox::default() }]);
+            match call {
+                0 => named("at-launch"),
+                1 => { let _wait = HOLD_FIRST_REFRESH.lock().unwrap(); named("old") }
+                _ => named("new"),
+            }
+        }
+
+        let mut rt = launch_with((900.0, 600.0), Backend { check: sample_ready, list: old_then_new });
+        wait_until(&mut rt, loaded);
+        let hold = HOLD_FIRST_REFRESH.lock().unwrap();
+        rt.update(|s, _| refresh(s));
+        wait_until(&mut rt, |_| CALLS.load(Ordering::SeqCst) == 2);
+        assert!(rt.find("at-launch").is_some(), "the list stays up while a refresh runs");
+        refresh_and_wait(&mut rt, |s| s.inventory.sandboxes()[0].name == "new");
+
+        drop(hold);
+        for _ in 0..50 { std::thread::sleep(Duration::from_millis(2)); rt.frame(1.0 / 60.0); }
+        assert_eq!(rt.state.inventory.sandboxes()[0].name, "new", "the older answer arrived later and was dropped");
+    }
+
+    #[test]
+    fn coming_back_after_installing_the_cli_finds_it() {
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        fn installed_meanwhile() -> Cli {
+            if CALLS.fetch_add(1, Ordering::SeqCst) == 0 { Cli::Missing } else { sample_ready() }
+        }
+
+        let mut rt = launch((900.0, 600.0), installed_meanwhile);
+        wait_for(&mut rt, |cli| *cli == Cli::Missing);
+        focus_window(&mut rt);
+        wait_until(&mut rt, loaded);
+        assert_shows(&rt, &samples()[0]);
     }
 }
