@@ -1,11 +1,10 @@
 //! The New Sandbox dialog: a name, a folder picked in the native folder picker (which suggests a
-//! name when none was typed), and the agent, with the `sbx create` command they add up to.
-//! Nothing runs from here yet; Create comes next.
+//! name when none was typed), and the agent, with the `sbx create` command Create runs.
 
 use std::path::{Path, PathBuf};
 
 use rune::{El, Key, KeyEvent, Mods, TextEdit, Tx, col, row, text};
-use rune_kit::{Button, ButtonVariant, Dialog, Field, Kit, TextInput};
+use rune_kit::{Button, ButtonVariant, Callout, Dialog, Field, Kit, Loader, TextInput};
 
 use crate::sandbox::Sandbox;
 
@@ -21,6 +20,10 @@ pub struct Draft {
     pub folder: Option<PathBuf>,
     /// The name last suggested for a folder, so picking another can tell whether it was edited.
     suggested: String,
+    /// `sbx create` is running. The form stays up, unchangeable, until it answers.
+    pub creating: bool,
+    /// Why the last Create failed, shown until the next one.
+    pub error: Option<String>,
 }
 
 impl Draft {
@@ -44,9 +47,16 @@ impl Draft {
         self.folder = Some(folder);
     }
 
-    /// Closes the form, dropping what was in it.
+    /// Closes the form, dropping what was in it, unless `sbx create` is running.
     pub fn close(&mut self) {
-        *self = Draft::default();
+        if !self.creating { *self = Draft::default() }
+    }
+
+    /// The name and folder to create, when the form is complete, valid and not already creating.
+    pub fn to_create(&self, taken: &[Sandbox]) -> Option<(String, PathBuf)> {
+        let name = self.name.text.trim();
+        let ready = self.open && !self.creating && name_problem(name, taken).is_none();
+        self.folder.clone().filter(|_| ready).map(|folder| (name.to_owned(), folder))
     }
 }
 
@@ -99,19 +109,23 @@ fn quoted(arg: &str) -> String {
     if plain { arg.to_owned() } else { format!("'{}'", arg.replace('\'', r"'\''")) }
 }
 
-/// The form as a modal dialog on `layer`, while the draft is open. `access` reaches the
-/// draft in the app's state, `choose` picks another folder, and `cancel` closes it, as do Esc and
-/// a click outside.
-pub fn dialog<S: 'static>(
-    draft: &Draft,
-    taken: &[Sandbox],
-    k: &Kit,
-    layer: &mut Vec<El>,
-    access: fn(&mut S) -> &mut Draft,
-    choose: impl Fn(&mut S, &mut Tx) + 'static,
-    cancel: fn(&mut S),
-) {
+/// What the form does, in the app's state.
+pub struct Actions<S> {
+    /// Reaches the draft.
+    pub access: fn(&mut S) -> &mut Draft,
+    /// Picks a folder.
+    pub choose: fn(&mut S, &mut Tx),
+    /// Runs `sbx create`.
+    pub create: fn(&mut S, &mut Tx),
+}
+
+/// The form as a modal dialog on `layer`, while the draft is open. Cancel, Esc and a click
+/// outside close it, except while `sbx create` runs.
+pub fn dialog<S: 'static>(draft: &Draft, taken: &[Sandbox], k: &Kit, layer: &mut Vec<El>, actions: Actions<S>) {
     if !draft.is_open() { return }
+    let Actions { access, choose, create } = actions;
+    let creating = draft.creating;
+    let cancel = move |s: &mut S| access(s).close();
     let name = draft.name.text.trim();
     // An empty name isn't an error yet: it's where the form starts.
     let problem = if name.is_empty() { None } else { name_problem(name, taken) };
@@ -124,11 +138,14 @@ pub fn dialog<S: 'static>(
     let folder_row = Field::new().label("Folder")
         .control(row().w_full().gap(12.0).center_y()
             .child(folder_value.grow(1.0))
-            .child(Button::new("Choose…").on_press_tx(choose).build(k).key("new-choose")))
+            .child(Button::new("Choose…").disabled(creating).on_press_tx(choose).build(k).key("new-choose")))
         .build(k).key("new-folder");
     let name_field = Field::new().label("Name").error_opt(problem.clone())
         .control(TextInput::new(&draft.name).label("Name").placeholder("my-sandbox").width(None).invalid(problem.is_some())
+            .read_only(creating)
             .on_edit(move |s: &mut S| &mut access(s).name)
+            // Return creates, as the default button would.
+            .on_submit(create)
             // The field would otherwise keep Esc to itself.
             .on_key(move |s: &mut S, ev: &KeyEvent, _: &mut Tx| {
                 let esc = ev.key == Key::Escape && ev.mods == Mods::default();
@@ -145,18 +162,36 @@ pub fn dialog<S: 'static>(
                 .child(text(command(name, folder)).key("value").font(k.ty.mono).color(k.c.text_base).selectable(true).wrap()))
             .build(k).key("new-command")
     });
+    let error = draft.error.as_ref().map(|message| {
+        Callout::danger().title("Couldn't create the sandbox").description(message.clone()).role("alert").build(k).key("new-error")
+    });
     let body = col().key("new-sandbox").w_full().padding(20.0).gap(16.0)
         .child(name_field)
         .child(folder_row)
         .child(agent)
-        .children(preview);
-    let actions = row().w_full().padding(12.0).gap(8.0).justify_end()
-        .child(Button::new("Cancel").variant(ButtonVariant::Ghost).on_press(cancel).build(k).key("new-cancel"));
+        .children(preview)
+        .children(error);
+
+    let note = creating.then(|| {
+        text("The first sandbox for an agent can take a minute while sbx downloads it.")
+            .key("new-creating").font(k.ty.small).color(k.c.text_faint).wrap().grow(1.0)
+    });
+    let ready = draft.to_create(taken).is_some();
+    let create_button = if creating {
+        Button::new("Creating…").variant(ButtonVariant::Loading).leading(Loader::new().size(12.0).build(k))
+    } else {
+        Button::new("Create").variant(ButtonVariant::Submit).disabled(!ready).on_press_tx(create)
+    };
+    let actions = row().w_full().padding(12.0).gap(8.0).center_y().justify_end()
+        .children(note)
+        .child(Button::new("Cancel").variant(ButtonVariant::Ghost).disabled(creating).on_press(cancel).build(k).key("new-cancel"))
+        .child(create_button.build(k).key("new-create"));
 
     Dialog::new("new-sandbox-dialog", "New Sandbox")
         .open(true)
         .width(520.0)
         .fit()
+        .close_disabled(creating)
         .on_close(cancel)
         .child(body)
         .footer(actions)
@@ -224,5 +259,25 @@ mod tests {
         assert!(!draft.is_open());
         draft.open();
         assert_eq!((draft.name.text.as_str(), draft.folder.as_deref()), ("", None), "a fresh form starts empty");
+    }
+
+    #[test]
+    fn creates_only_a_complete_valid_form_once() {
+        let taken = [Sandbox { name: "codex-pail".into(), ..Sandbox::default() }];
+        let mut draft = Draft::default();
+        draft.open();
+        draft.name = TextEdit::new("my-box");
+        assert_eq!(draft.to_create(&taken), None, "no folder yet");
+        draft.choose("/code/pail".into());
+        assert_eq!(draft.to_create(&taken), Some(("my-box".into(), "/code/pail".into())));
+        draft.name = TextEdit::new("codex-pail");
+        assert_eq!(draft.to_create(&taken), None, "a taken name");
+        draft.name = TextEdit::new(" my-box ");
+        assert_eq!(draft.to_create(&taken), Some(("my-box".into(), "/code/pail".into())), "trimmed");
+
+        draft.creating = true;
+        assert_eq!(draft.to_create(&taken), None, "already creating");
+        draft.close();
+        assert!(draft.is_open(), "can't close while creating");
     }
 }

@@ -2,7 +2,7 @@
 //! `sbx ls` in a resizable sidebar, again whenever the window comes to the front or on ⌘R.
 //! Selecting one shows its details in the floating card beside it. Until there's a sandbox to
 //! show, the card says why: no CLI, still loading, none yet, or a failed command. New Sandbox
-//! (⌘N) opens a form for the sandbox to create: its name, its folder and its agent.
+//! (⌘N) opens a form for the sandbox to create, with its name, folder and agent, and creates it.
 
 #![forbid(unsafe_code)]
 
@@ -23,7 +23,7 @@ use rune_kit::shell::{PaneState, Sidebar, SidebarRow, SplitView};
 use rune_kit::{IconButton, IconButtonVariant, Kit};
 
 use inventory::Inventory;
-use new_sandbox::Draft;
+use new_sandbox::{AGENT, Draft};
 use sandbox::Sandbox;
 use sbx::Cli;
 
@@ -50,9 +50,11 @@ static NEW_ICON: Icon = Icon {
 struct Backend {
     check: fn() -> Cli,
     list: fn(&Path) -> Result<Vec<Sandbox>, String>,
+    /// The CLI, the new sandbox's name, its agent and its folder.
+    create: fn(&Path, &str, &str, &Path) -> Result<(), String>,
 }
 
-const SBX: Backend = Backend { check: sbx::check, list: sbx::list };
+const SBX: Backend = Backend { check: sbx::check, list: sbx::list, create: sbx::create };
 
 struct State {
     /// Kept in points, so resizing the window leaves the sidebar's width alone.
@@ -65,7 +67,7 @@ struct State {
     /// older `sbx ls` can't overwrite a newer one.
     checks: Seq,
     listings: Seq,
-    /// The New Sandbox form, shown in the card while it has a folder.
+    /// The New Sandbox form, shown as a dialog while open.
     draft: Draft,
     backend: Backend,
     /// Brings background answers back to the UI thread.
@@ -78,11 +80,11 @@ fn rows(s: &State) -> &[Sandbox] {
 }
 
 /// Runs `work` on a task thread and applies its answer with `apply` back on the UI thread.
-fn in_background<T: Send + 'static>(s: &State, name: &str, work: impl FnOnce() -> T + Send + 'static, apply: fn(&mut State, T)) -> Result<(), String> {
+fn in_background<T: Send + 'static>(s: &State, name: &str, work: impl FnOnce() -> T + Send + 'static, apply: fn(&mut State, T, &mut Tx)) -> Result<(), String> {
     let handle = s.handle.clone();
     rune::task::spawn(name, move || {
         let answer = work();
-        handle.update(move |s, _| apply(s, answer));
+        handle.update(move |s, tx| apply(s, answer, tx));
     })
     .map_err(|e| format!("Couldn't start a background task: {e}"))
 }
@@ -104,7 +106,7 @@ fn start_check(s: &mut State) {
     // Drop any listing still out from before.
     s.listings.next();
     let (check, attempt) = (s.backend.check, s.checks.next());
-    if let Err(message) = in_background(s, "sbx version", move || (attempt, check()), checked) {
+    if let Err(message) = in_background(s, "sbx version", move || (attempt, check()), |s, answer, _| checked(s, answer)) {
         s.cli = Cli::Failed { message };
     }
 }
@@ -123,7 +125,7 @@ fn start_list(s: &mut State) {
     if !matches!(s.inventory, Inventory::Loaded(_)) {
         s.inventory = Inventory::Loading;
     }
-    if let Err(message) = in_background(s, "sbx ls", move || (attempt, list(&path)), listed) {
+    if let Err(message) = in_background(s, "sbx ls", move || (attempt, list(&path)), |s, answer, _| listed(s, answer)) {
         s.inventory = Inventory::Failed(message);
     }
 }
@@ -150,6 +152,53 @@ fn new_sandbox(s: &mut State, tx: &mut Tx) {
     if !matches!(s.cli, Cli::Ready { .. }) { return }
     s.draft.open();
     tx.focus("new-name", false);
+}
+
+/// Create: runs `sbx create` for the form, then lists the sandboxes so the new one can be
+/// selected. Does nothing while the form is incomplete or already creating, so a double-click
+/// creates once.
+fn create(s: &mut State, _: &mut Tx) {
+    let Cli::Ready { path, .. } = &s.cli else { return };
+    let Some((name, folder)) = s.draft.to_create(rows(s)) else { return };
+    let (create, list, path) = (s.backend.create, s.backend.list, path.clone());
+    s.draft.creating = true;
+    s.draft.error = None;
+    let work = move || {
+        let made = create(&path, &name, AGENT, &folder);
+        let listing = made.is_ok().then(|| list(&path));
+        (name, made, listing)
+    };
+    if let Err(message) = in_background(s, "sbx create", work, created) {
+        s.draft.creating = false;
+        s.draft.error = Some(message);
+    }
+}
+
+/// What a Create came back with: the name it tried, whether `sbx create` made it, and the listing
+/// after it when it did.
+type Created = (String, Result<(), String>, Option<Result<Vec<Sandbox>, String>>);
+
+/// A created sandbox closes the form and is selected in the new list. A failure keeps the form
+/// for another try, and lists again, so a sandbox made elsewhere under that name shows as taken.
+fn created(s: &mut State, (name, made, listing): Created, tx: &mut Tx) {
+    s.draft.creating = false;
+    match made {
+        Ok(()) => {
+            s.draft.close();
+            s.selected = Some(name.clone());
+            // Listed after the create, so newer than any listing still out.
+            if let Some(answer) = listing {
+                let attempt = s.listings.next();
+                listed(s, (attempt, answer));
+            }
+            tx.scroll_into_view(name);
+        }
+        Err(message) => {
+            s.draft.error = Some(message);
+            tx.focus("new-name", false);
+            start_list(s);
+        }
+    }
 }
 
 /// The native folder picker, starting beside the folder already chosen, if any. Cancelling it
@@ -189,6 +238,7 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.mods != Mods::default() { return false }
     // Esc closes the form, also from its name field.
     if s.draft.is_open() {
+        // Not while creating: `Draft::close` waits for `sbx create`.
         if ev.key == Key::Escape { s.draft.close() }
         return ev.key == Key::Escape;
     }
@@ -224,7 +274,8 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                     .child(IconButton::new(&NEW_ICON).variant(IconButtonVariant::Ghost).label("New Sandbox").help("New Sandbox (⌘N)")
                         .on_press_tx(new_sandbox).build(&k).key("new-sandbox-button")))
                 .footer(text(format!("sbx {version}")).key("cli-version").font(k.ty.small).color(k.c.text_faint));
-            new_sandbox::dialog(&s.draft, rows(s), &k, &mut layer, |s: &mut State| &mut s.draft, choose_folder, |s: &mut State| s.draft.close());
+            new_sandbox::dialog(&s.draft, rows(s), &k, &mut layer,
+                new_sandbox::Actions { access: |s: &mut State| &mut s.draft, choose: choose_folder, create });
             match rows(s) {
                 [] => inventory::view(&s.inventory, &k, |s: &mut State, _: &mut Tx| start_list(s)),
                 rows => detail::view(s.selected.as_deref().and_then(|name| rows.iter().find(|r| r.name == name)), &k),
@@ -260,6 +311,13 @@ fn app_with(backend: Backend) -> rune::App<State> {
             ("new-sandbox", |s| { sample_scene(s, None); s.draft.open() }),
             ("new-sandbox-filled", |s| { sample_scene(s, None); s.draft.open(); s.draft.choose("/Users/dev/code/My Website".into()) }),
             ("new-sandbox-taken", |s| { sample_scene(s, None); s.draft.open(); s.draft.choose("/Users/dev/code/pail".into()) }),
+            ("new-sandbox-creating", |s| { sample_scene(s, None); s.draft.open(); s.draft.choose("/Users/dev/code/My Website".into()); s.draft.creating = true }),
+            ("new-sandbox-failed", |s| {
+                sample_scene(s, None);
+                s.draft.open();
+                s.draft.choose("/Users/dev/code/My Website".into());
+                s.draft.error = Some("error: sandbox 'codex-my-website' already exists; connect to the existing sandbox\n  try: sbx run --name codex-my-website".into());
+            }),
             ("cli-missing", |s| s.cli = Cli::Missing),
             ("cli-failed", |s| s.cli = Cli::Failed { message: "error: sandboxd is not running\nRun `sbx daemon start` and try again.".into() }),
             ("list-loading", |s| s.cli = sample_ready()),
@@ -325,6 +383,8 @@ mod tests {
 
     fn list_samples(_: &Path) -> Result<Vec<Sandbox>, String> { Ok(samples()) }
 
+    fn create_ok(_: &Path, _: &str, _: &str, _: &Path) -> Result<(), String> { Ok(()) }
+
     fn loaded(s: &State) -> bool { matches!(s.inventory, Inventory::Loaded(_)) }
 
     /// The app once `sbx ls` has listed the samples, through the same background calls as a launch.
@@ -337,7 +397,7 @@ mod tests {
 
     /// The app just launched, with `check` standing in for finding the CLI and the samples listed.
     fn launch(size: (f32, f32), check: fn() -> Cli) -> Runtime<State> {
-        launch_with(size, Backend { check, list: list_samples })
+        launch_with(size, Backend { check, list: list_samples, create: create_ok })
     }
 
     fn launch_with(size: (f32, f32), backend: Backend) -> Runtime<State> {
@@ -644,7 +704,7 @@ mod tests {
         fn one(_: &Path) -> Result<Vec<Sandbox>, String> {
             Ok(vec![Sandbox { name: "opencode-learn".into(), status: "stopped".into(), agent: "opencode".into(), workspaces: vec!["/Users/dev/learn ai/starter".into()] }])
         }
-        let mut rt = launch_with((900.0, 600.0), Backend { check: sample_ready, list: one });
+        let mut rt = launch_with((900.0, 600.0), Backend { check: sample_ready, list: one, create: create_ok });
         wait_until(&mut rt, loaded);
         assert!(rt.find("opencode-learn").is_some(), "its row is listed");
         assert_shows(&rt, &one(Path::new("/")).unwrap()[0]);
@@ -661,7 +721,7 @@ mod tests {
         }
 
         let hold = GO.lock().unwrap();
-        let mut rt = launch_with((900.0, 600.0), Backend { check: sample_ready, list: held_list });
+        let mut rt = launch_with((900.0, 600.0), Backend { check: sample_ready, list: held_list, create: create_ok });
         wait_for(&mut rt, |cli| matches!(cli, Cli::Ready { .. }));
         assert_eq!(rt.state.inventory, Inventory::Loading);
         assert_eq!(text_of(&rt, "inventory/title").as_deref(), Some("Loading sandboxes…"));
@@ -681,7 +741,7 @@ mod tests {
             Ok(Vec::new())
         }
 
-        let mut rt = launch_with((900.0, 600.0), Backend { check: sample_ready, list: none });
+        let mut rt = launch_with((900.0, 600.0), Backend { check: sample_ready, list: none, create: create_ok });
         wait_until(&mut rt, loaded);
         assert_eq!(text_of(&rt, "inventory/title").as_deref(), Some("No sandboxes yet"));
         assert_eq!(text_of(&rt, "detail-empty"), None, "not the nothing-selected card");
@@ -702,7 +762,7 @@ mod tests {
             }
         }
 
-        let mut rt = launch_with((900.0, 600.0), Backend { check: sample_ready, list: signed_out_then_in });
+        let mut rt = launch_with((900.0, 600.0), Backend { check: sample_ready, list: signed_out_then_in, create: create_ok });
         wait_until(&mut rt, |s| matches!(s.inventory, Inventory::Failed(_)));
         assert_eq!(text_of(&rt, "inventory/title").as_deref(), Some("Couldn't list sandboxes"));
         assert_eq!(text_of(&rt, "inventory/code").as_deref(), Some("You are not signed in. Run: sbx login"));
@@ -738,7 +798,7 @@ mod tests {
         fn current(_: &Path) -> Result<Vec<Sandbox>, String> { Ok(LISTED.lock().unwrap().clone()) }
         *LISTED.lock().unwrap() = samples();
 
-        let mut rt = launch_with((900.0, 600.0), Backend { check: sample_ready, list: current });
+        let mut rt = launch_with((900.0, 600.0), Backend { check: sample_ready, list: current, create: create_ok });
         wait_until(&mut rt, loaded);
         assert_eq!(text_of(&rt, "detail-sandbox/sandbox-status").as_deref(), Some("Running"));
 
@@ -756,7 +816,7 @@ mod tests {
         *LISTED.lock().unwrap() = samples();
         let third = samples()[3].clone();
 
-        let mut rt = launch_with((900.0, 600.0), Backend { check: sample_ready, list: current });
+        let mut rt = launch_with((900.0, 600.0), Backend { check: sample_ready, list: current, create: create_ok });
         wait_until(&mut rt, loaded);
         click(&mut rt, &third.name);
         LISTED.lock().unwrap().push(Sandbox { name: "new-from-terminal".into(), ..Sandbox::default() });
@@ -788,7 +848,7 @@ mod tests {
             }
         }
 
-        let mut rt = launch_with((900.0, 600.0), Backend { check: sample_ready, list: old_then_new });
+        let mut rt = launch_with((900.0, 600.0), Backend { check: sample_ready, list: old_then_new, create: create_ok });
         wait_until(&mut rt, loaded);
         let hold = HOLD_FIRST_REFRESH.lock().unwrap();
         rt.update(|s, _| refresh(s));
@@ -928,6 +988,138 @@ mod tests {
         assert!(!rt.state.draft.is_open(), "a click outside the dialog closes it");
         assert_shows(&rt, &samples()[0]);
         assert_eq!(rt.state.inventory.sandboxes().len(), samples().len(), "nothing was created");
+    }
+
+    /// A sandbox `sbx create` made on `folder`, as `sbx ls` would then list it.
+    fn made(name: &str, folder: &Path) -> Sandbox {
+        Sandbox { name: name.into(), status: "running".into(), agent: AGENT.into(), workspaces: vec![folder.display().to_string()] }
+    }
+
+    #[test]
+    fn create_runs_sbx_and_selects_the_new_sandbox() {
+        static MADE: Mutex<Vec<(String, String, PathBuf)>> = Mutex::new(Vec::new());
+        fn create(_: &Path, name: &str, agent: &str, folder: &Path) -> Result<(), String> {
+            MADE.lock().unwrap().push((name.into(), agent.into(), folder.into()));
+            Ok(())
+        }
+        fn list(_: &Path) -> Result<Vec<Sandbox>, String> {
+            Ok(samples().into_iter().chain(MADE.lock().unwrap().iter().map(|(name, _, folder)| made(name, folder))).collect())
+        }
+        let mut rt = launch_with((900.0, 600.0), Backend { check: sample_ready, list, create });
+        wait_until(&mut rt, loaded);
+        open_new_sandbox(&mut rt);
+        choose_in(&mut rt, Some("/Users/dev/code/My Website"));
+        click(&mut rt, "new-create");
+        wait_until(&mut rt, |s| !s.draft.is_open());
+
+        let folder = Path::new("/Users/dev/code/My Website");
+        assert_eq!(*MADE.lock().unwrap(), [("codex-my-website".to_owned(), "codex".to_owned(), folder.to_path_buf())]);
+        assert!(rt.find("codex-my-website").is_some(), "the new sandbox is listed");
+        assert_shows(&rt, &made("codex-my-website", folder));
+    }
+
+    #[test]
+    fn a_double_click_or_return_while_creating_creates_once() {
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        static GO: Mutex<()> = Mutex::new(());
+        fn create(_: &Path, _: &str, _: &str, _: &Path) -> Result<(), String> {
+            CALLS.fetch_add(1, Ordering::SeqCst);
+            drop(GO.lock());
+            Ok(())
+        }
+        fn list(_: &Path) -> Result<Vec<Sandbox>, String> {
+            let created = (CALLS.load(Ordering::SeqCst) > 0).then(|| made("my-box", Path::new("/Users/dev/code/site")));
+            Ok(samples().into_iter().chain(created).collect())
+        }
+        let mut rt = launch_with((900.0, 600.0), Backend { check: sample_ready, list, create });
+        wait_until(&mut rt, loaded);
+        open_new_sandbox(&mut rt);
+        rt.paste("my-box");
+        choose_in(&mut rt, Some("/Users/dev/code/site"));
+
+        let go = GO.lock().unwrap();
+        click(&mut rt, "new-create");
+        click(&mut rt, "new-create");
+        rt.update(create_from_menu_or_return);
+        settle(&mut rt);
+        assert!(rt.state.draft.creating);
+
+        press(&mut rt, Key::Escape);
+        click(&mut rt, "new-cancel");
+        click(&mut rt, &samples()[2].name);
+        assert!(rt.state.draft.is_open(), "it can't be closed while sbx create runs");
+
+        drop(go);
+        wait_until(&mut rt, |s| !s.draft.is_open());
+        assert_eq!(CALLS.load(Ordering::SeqCst), 1, "created once");
+        assert_eq!(rt.state.selected.as_deref(), Some("my-box"));
+    }
+
+    /// Return in the name field runs the same action as the Create button.
+    fn create_from_menu_or_return(s: &mut State, tx: &mut Tx) { create(s, tx) }
+
+    #[test]
+    fn a_name_collision_keeps_the_form_for_another_try() {
+        static TRIED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        fn create(_: &Path, name: &str, _: &str, _: &Path) -> Result<(), String> {
+            TRIED.lock().unwrap().push(name.into());
+            if name == "codex-site" {
+                return Err("error: sandbox 'codex-site' already exists; connect to the existing sandbox\n  try: sbx run --name codex-site".into());
+            }
+            Ok(())
+        }
+        fn list(_: &Path) -> Result<Vec<Sandbox>, String> {
+            // codex-site was made in Terminal after Pail's first listing, so trying it fails; any
+            // other name tried was made by Pail.
+            let made_since = TRIED.lock().unwrap().iter().map(|n| made(n, Path::new("/Users/dev/code/site"))).collect::<Vec<_>>();
+            Ok(samples().into_iter().chain(made_since).collect())
+        }
+        let mut rt = launch_with((900.0, 600.0), Backend { check: sample_ready, list, create });
+        wait_until(&mut rt, loaded);
+        open_new_sandbox(&mut rt);
+        choose_in(&mut rt, Some("/Users/dev/code/site"));
+        click(&mut rt, "new-create");
+        wait_until(&mut rt, |s| !s.draft.creating && s.inventory.sandboxes().iter().any(|r| r.name == "codex-site"));
+
+        assert!(rt.state.draft.is_open(), "the form stays up");
+        assert_eq!(rt.state.draft.name.text, "codex-site");
+        assert_eq!(rt.state.draft.folder.as_deref(), Some(Path::new("/Users/dev/code/site")));
+        let shown = |rt: &Runtime<State>, t: &str| rt.elements().iter().any(|e| e.text.as_deref().is_some_and(|x| x.contains(t)));
+        assert!(shown(&rt, "Couldn't create the sandbox") && shown(&rt, "already exists; connect to the existing sandbox"), "sbx's error is shown");
+        assert!(shown(&rt, "A sandbox named codex-site already exists."), "the refreshed list marks the name taken");
+        assert_eq!(rt.state.selected.as_deref(), Some(LONG_NAME), "the selection is untouched");
+
+        click(&mut rt, "new-create");
+        assert_eq!(TRIED.lock().unwrap().len(), 1, "Create waits for a name that's free");
+        rt.update(|s, _| s.draft.name = rune::TextEdit::new("my-site"));
+        settle(&mut rt);
+        click(&mut rt, "new-create");
+        wait_until(&mut rt, |s| !s.draft.is_open());
+        assert_eq!(*TRIED.lock().unwrap(), ["codex-site", "my-site"]);
+        assert_eq!(rt.state.selected.as_deref(), Some("my-site"));
+    }
+
+    #[test]
+    fn create_waits_for_a_name_and_a_folder() {
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        fn create(_: &Path, _: &str, _: &str, _: &Path) -> Result<(), String> {
+            CALLS.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+        let mut rt = launch_with((900.0, 600.0), Backend { check: sample_ready, list: list_samples, create });
+        wait_until(&mut rt, loaded);
+        open_new_sandbox(&mut rt);
+        click(&mut rt, "new-create");
+        rt.paste("my-box");
+        settle(&mut rt);
+        click(&mut rt, "new-create");
+        press(&mut rt, Key::Enter);
+        rt.update(|s, _| s.draft.name = rune::TextEdit::new("bad name"));
+        rt.update(|s, _| s.draft.choose("/Users/dev/code/site".into()));
+        settle(&mut rt);
+        click(&mut rt, "new-create");
+        assert_eq!(CALLS.load(Ordering::SeqCst), 0);
+        assert!(rt.state.draft.is_open() && !rt.state.draft.creating);
     }
 
     #[test]

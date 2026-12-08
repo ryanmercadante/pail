@@ -22,6 +22,10 @@ const OVERRIDE: &str = "PAIL_SBX";
 /// How long `sbx` gets to answer before Pail gives up on it and offers Retry.
 const TIMEOUT: Duration = Duration::from_secs(15);
 
+/// Creating can download the agent's image first: 37 seconds on a first Codex create here, two
+/// once it was cached. This leaves room for a slow network.
+const CREATE_TIMEOUT: Duration = Duration::from_secs(600);
+
 /// How much of a failed command's output Pail shows: the end, where the error usually is.
 const FAILURE_LINES: usize = 12;
 
@@ -104,6 +108,30 @@ fn parse_list(json: &[u8]) -> serde_json::Result<Vec<Sandbox>> {
     Ok(serde_json::from_slice::<Option<Vec<Sandbox>>>(json)?.unwrap_or_default())
 }
 
+/// Creates a sandbox named `name` running `agent` on `folder`, which it mounts as its workspace.
+pub fn create(sbx: &Path, name: &str, agent: &str, folder: &Path) -> Result<(), String> {
+    create_with(sbx, name, agent, folder, CREATE_TIMEOUT)
+}
+
+fn create_with(sbx: &Path, name: &str, agent: &str, folder: &Path, timeout: Duration) -> Result<(), String> {
+    let args: [&OsStr; 6] = ["create".as_ref(), "--no-progress".as_ref(), "--name".as_ref(), name.as_ref(), agent.as_ref(), folder.as_ref()];
+    match run(sbx, &args, timeout) {
+        Ok(out) if out.status.success() => Ok(()),
+        Ok(out) => Err(from_the_error(failure(&out))),
+        Err(e) => Err(not_run(sbx, e)),
+    }
+}
+
+/// `sbx` prints what it's resolving, and warnings, before an error. Starts at the error when
+/// there is one.
+fn from_the_error(message: String) -> String {
+    let lines: Vec<&str> = message.lines().collect();
+    match lines.iter().position(|line| line.starts_with("error:")) {
+        Some(at) if at > 0 => lines[at..].join("\n"),
+        _ => message,
+    }
+}
+
 fn not_run(sbx: &Path, e: io::Error) -> String {
     match e.kind() {
         io::ErrorKind::TimedOut => e.to_string(),
@@ -119,7 +147,7 @@ fn not_understood(command: &str, stdout: &[u8], why: Option<serde_json::Error>) 
 /// Runs `sbx` with each argument passed as is, never through a shell, so spaces and punctuation in
 /// names and paths need no quoting. `--no-input` makes a command that would prompt fail instead,
 /// and one that hasn't finished within `timeout` is killed.
-fn run(sbx: &Path, args: &[&str], timeout: Duration) -> io::Result<Output> {
+fn run<A: AsRef<OsStr>>(sbx: &Path, args: &[A], timeout: Duration) -> io::Result<Output> {
     let mut child = Command::new(sbx).arg("--no-input").args(args)
         .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
     // Read both pipes as they fill, so a chatty command can't block on a full one.
@@ -130,7 +158,7 @@ fn run(sbx: &Path, args: &[&str], timeout: Duration) -> io::Result<Output> {
         if Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
-            let command = args.first().map_or("sbx".to_owned(), |c| format!("sbx {c}"));
+            let command = args.first().map_or("sbx".to_owned(), |c| format!("sbx {}", c.as_ref().to_string_lossy()));
             return Err(io::Error::new(io::ErrorKind::TimedOut, format!("{command} didn't finish within {} seconds.", timeout.as_secs_f32())));
         }
         std::thread::sleep(Duration::from_millis(10));
@@ -372,5 +400,32 @@ mod tests {
         let garbled = d.file("garbled", "sbx", "#!/bin/sh\necho 'NAME  STATUS'\n", 0o755);
         let message = list_with(&garbled, TIMEOUT).unwrap_err();
         assert!(message.starts_with("`sbx ls --json` printed something Pail doesn't understand") && message.ends_with("NAME  STATUS"), "{message}");
+    }
+
+    #[test]
+    fn creates_through_the_cli_passing_the_folder_as_is() {
+        let d = Dir::new("create");
+        let folder = d.0.join("My Website");
+        // Exits 3 unless it gets exactly these arguments, the folder as one with its space.
+        let script = format!(
+            "#!/bin/sh\n[ $# -eq 7 ] && [ \"$1 $2 $3 $4 $5 $6\" = '--no-input create --no-progress --name codex-my-website codex' ] && [ \"$7\" = '{}' ] || exit 3\necho '  ✓ Created sandbox codex-my-website'\n",
+            folder.display());
+        let sbx = d.file("bin dir", "sbx", &script, 0o755);
+        assert_eq!(create_with(&sbx, "codex-my-website", "codex", &folder, TIMEOUT), Ok(()));
+        assert_eq!(create_with(&sbx, "other", "codex", &folder, TIMEOUT), Err("sbx exit status: 3".into()));
+    }
+
+    #[test]
+    fn a_failed_create_says_what_went_wrong_from_the_error_on() {
+        let d = Dir::new("create-fails");
+        // What sbx v0.55.0 printed for a name already taken.
+        let taken = d.file("taken", "sbx", "#!/bin/sh\necho '  ○ codex — now ships as a kit; resolving docker.io/sbx/codex:latest' >&2\necho \"error: sandbox 'pail' already exists; connect to the existing sandbox\" >&2\necho '  try: sbx run --name pail' >&2\nexit 1\n", 0o755);
+        assert_eq!(create_with(&taken, "pail", "codex", Path::new("/tmp"), TIMEOUT),
+            Err("error: sandbox 'pail' already exists; connect to the existing sandbox\n  try: sbx run --name pail".into()));
+        let plain = d.file("plain", "sbx", "#!/bin/sh\necho 'daemon not running' >&2\nexit 1\n", 0o755);
+        assert_eq!(create_with(&plain, "pail", "codex", Path::new("/tmp"), TIMEOUT), Err("daemon not running".into()));
+        let slow = d.file("slow", "sbx", "#!/bin/sh\nsleep 5\n", 0o755);
+        assert_eq!(create_with(&slow, "pail", "codex", Path::new("/tmp"), Duration::from_millis(200)),
+            Err("sbx create didn't finish within 0.2 seconds.".into()));
     }
 }
