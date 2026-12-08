@@ -1,15 +1,21 @@
-//! Pail, step 4: hardcoded sandbox rows in a resizable sidebar; selecting one by click or arrow
-//! key shows its details in the floating card beside it.
+//! Pail, step 5: finds Docker's `sbx` CLI in the background and asks for its version, with
+//! install steps and Retry when it's missing. Once it answers, hardcoded sandbox rows fill the
+//! resizable sidebar, and selecting one shows its details in the floating card beside it.
 
 #![forbid(unsafe_code)]
 
 mod detail;
 mod sandbox;
+mod sbx;
+mod setup;
 mod status;
 
-use rune::{AppSpec, Chrome, Cx, El, Key, KeyEvent, Mods, Tx};
+use rune::{AppHandle, AppSpec, Chrome, Cx, El, Key, KeyEvent, Mods, Tx, text};
 use rune_kit::Kit;
 use rune_kit::shell::{PaneState, Sidebar, SidebarRow, SplitView};
+
+use sandbox::Sandbox;
+use sbx::Cli;
 
 const SIDEBAR_DEFAULT: f32 = 240.0;
 const SIDEBAR_MIN: f32 = 160.0;
@@ -27,18 +33,38 @@ struct State {
     sidebar: PaneState,
     /// By name, so a selection can outlive a refresh of the list.
     selected: Option<String>,
+    cli: Cli,
+    /// Finds and asks the CLI, off the UI thread: `sbx::check`, or a stand-in in tests.
+    check: fn() -> Cli,
+    /// Brings the check's answer back to the UI thread.
+    handle: AppHandle<State>,
 }
 
-fn init() -> State {
-    State {
-        sidebar: PaneState::new(SIDEBAR_DEFAULT).range(SIDEBAR_MIN, SIDEBAR_MAX),
-        selected: sandbox::SAMPLES.first().map(|s| s.name.to_owned()),
+/// The sandboxes to list: none until the CLI answers.
+fn rows(s: &State) -> &'static [Sandbox] {
+    match s.cli {
+        Cli::Ready { .. } => sandbox::SAMPLES,
+        _ => &[],
+    }
+}
+
+/// Looks for the CLI again on a task thread, showing Checking until it answers.
+fn start_check(s: &mut State) {
+    s.cli = Cli::Checking;
+    let (check, handle) = (s.check, s.handle.clone());
+    let spawned = rune::task::spawn("sbx version", move || {
+        let cli = check();
+        handle.update(move |s, _| s.cli = cli);
+    });
+    if let Err(e) = spawned {
+        s.cli = Cli::Failed { message: format!("Couldn't start a background task: {e}") };
     }
 }
 
 /// Moves the selection `by` rows, stopping at the ends, or selects the first row when none is.
 fn step_selection(s: &mut State, by: isize) {
-    let rows = sandbox::SAMPLES;
+    let rows = rows(s);
+    if rows.is_empty() { return }
     let at = s.selected.as_deref().and_then(|name| rows.iter().position(|r| r.name == name));
     let next = match at {
         Some(i) => i.saturating_add_signed(by).min(rows.len().saturating_sub(1)),
@@ -61,8 +87,7 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
 
 fn view(s: &State, cx: &mut Cx<State>) -> El {
     let k = Kit::neutral(cx.system_dark());
-    let selected = s.selected.as_deref().and_then(sandbox::find);
-    let sidebar = sandbox::SAMPLES.iter().fold(Sidebar::new().label("Sandboxes"), |list, sb| {
+    let mut sidebar = rows(s).iter().fold(Sidebar::new().label("Sandboxes"), |list, sb| {
         let name = sb.name;
         let row = SidebarRow::new(name)
             .trailing(status::badge(sb.status, &k))
@@ -70,9 +95,15 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             .on_select(move |s: &mut State, _: &mut Tx| s.selected = Some(name.to_owned()));
         list.child(row.build(&k).key(name))
     });
-    let sidebar = sidebar.build(&k);
-    SplitView::new(detail::view(selected, &k))
-        .sidebar(&s.sidebar, |s: &mut State| &mut s.sidebar, sidebar)
+    let card = match &s.cli {
+        Cli::Ready { version, .. } => {
+            sidebar = sidebar.footer(text(format!("sbx {version}")).key("cli-version").font(k.ty.small).color(k.c.text_faint));
+            detail::view(s.selected.as_deref().and_then(sandbox::find), &k)
+        }
+        cli => setup::view(cli, &k, |s: &mut State, _: &mut Tx| start_check(s)),
+    };
+    SplitView::new(card)
+        .sidebar(&s.sidebar, |s: &mut State| &mut s.sidebar, sidebar.build(&k))
         .titlebar_inset(cx.titlebar_inset())
         .frame_inset(INSET)
         .toolbar_in_panel()
@@ -81,16 +112,43 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
 
 /// The whole app, shared by `main` and the headless tests so both run the same spec.
 fn app() -> rune::App<State> {
+    app_with(sbx::check)
+}
+
+/// The app with `check` standing in for finding and asking the CLI.
+fn app_with(check: fn() -> Cli) -> rune::App<State> {
     let spec = AppSpec {
         min_size: Some(MIN_WINDOW),
         on_key: Some(on_key),
         // Starting states for headless snapshots: `cargo run -- --snap out.png --scene empty`.
-        scenes: &[("empty", |s| s.selected = None), ("no-workspace", |s| s.selected = Some("shell-scratch".into()))],
-        ..AppSpec::new("Pail", (900.0, 600.0), init, view)
+        scenes: &[
+            ("ready", |s| s.cli = sample_ready()),
+            ("empty", |s| { s.cli = sample_ready(); s.selected = None }),
+            ("no-workspace", |s| { s.cli = sample_ready(); s.selected = Some("shell-scratch".into()) }),
+            ("cli-missing", |s| s.cli = Cli::Missing),
+            ("cli-failed", |s| s.cli = Cli::Failed { message: "error: sandboxd is not running\nRun `sbx daemon start` and try again.".into() }),
+        ],
+        // `App::init` below builds the state, since it needs the app's handle.
+        ..AppSpec::new("Pail", (900.0, 600.0), || unreachable!("App::init builds the state"), view)
     };
     // Content runs under the title bar; the traffic lights sit in the sidebar's top-left corner.
     let chrome = Chrome { full_size_content: true, traffic_lights: Some((16.0, 25.0)), drag_regions: true };
-    rune::App::new(spec).chrome(chrome)
+    let app = rune::App::new(spec).chrome(chrome);
+    let (handle, ready) = (app.handle(), app.handle());
+    app.init(move || State {
+        sidebar: PaneState::new(SIDEBAR_DEFAULT).range(SIDEBAR_MIN, SIDEBAR_MAX),
+        selected: sandbox::SAMPLES.first().map(|s| s.name.to_owned()),
+        cli: Cli::Checking,
+        check,
+        handle,
+    })
+    // The first check starts once the window is up, so launch never waits on it.
+    .on_ready(move |_| ready.update(|s, _| start_check(s)))
+}
+
+/// A CLI that answered, for snapshots and tests.
+fn sample_ready() -> Cli {
+    Cli::Ready { path: "/opt/homebrew/bin/sbx".into(), version: "v0.55.0".into() }
 }
 
 fn main() {
@@ -101,13 +159,36 @@ fn main() {
 mod tests {
     use super::*;
     use rune::{Env, Runtime};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Mutex, OnceLock};
+    use std::thread::ThreadId;
+    use std::time::Duration;
 
     const LONG_NAME: &str = sandbox::SAMPLES[0].name;
 
+    /// The app once the CLI has answered, through the same background check as a launch.
     fn runtime(size: (f32, f32)) -> Runtime<State> {
-        let mut rt = app().headless_runtime(size, Env { system_dark: true, scale: 2.0 });
-        settle(&mut rt);
+        let mut rt = launch(size, sample_ready);
+        wait_for(&mut rt, |cli| matches!(cli, Cli::Ready { .. }));
         rt
+    }
+
+    /// The app just launched, with `check` standing in for the CLI.
+    fn launch(size: (f32, f32), check: fn() -> Cli) -> Runtime<State> {
+        let mut rt = app_with(check).headless_runtime_with_on_ready(size, Env { system_dark: true, scale: 2.0 });
+        rt.frame(0.0);
+        rt
+    }
+
+    /// Runs frames until the background check's answer satisfies `done`.
+    fn wait_for(rt: &mut Runtime<State>, done: impl Fn(&Cli) -> bool) {
+        let start = std::time::Instant::now();
+        while !done(&rt.state.cli) {
+            assert!(start.elapsed() < Duration::from_secs(5), "still {:?}", rt.state.cli);
+            std::thread::sleep(Duration::from_millis(2));
+            rt.frame(1.0 / 60.0);
+        }
+        settle(rt);
     }
 
     fn settle(rt: &mut Runtime<State>) {
@@ -295,5 +376,71 @@ mod tests {
         assert!(rt.state.sidebar.is_open());
         assert_eq!(rt.state.sidebar.width(), SIDEBAR_MIN, "it reopens at the narrowest width it was dragged to");
         assert_layout(&rt, (900.0, 600.0));
+    }
+
+    #[test]
+    fn the_check_runs_off_the_ui_thread_and_the_rows_appear_when_the_cli_answers() {
+        static CHECKED_ON: OnceLock<ThreadId> = OnceLock::new();
+        static GO: Mutex<()> = Mutex::new(());
+        fn held_check() -> Cli {
+            CHECKED_ON.set(std::thread::current().id()).unwrap();
+            let _go = GO.lock().unwrap();
+            sample_ready()
+        }
+
+        // Hold the check until the UI has shown that it's waiting.
+        let hold = GO.lock().unwrap();
+        let mut rt = launch((900.0, 600.0), held_check);
+        settle(&mut rt);
+        assert_eq!(rt.state.cli, Cli::Checking);
+        assert_eq!(text_of(&rt, "setup-title").as_deref(), Some("Looking for Docker Sandboxes…"));
+        assert!(rt.find(LONG_NAME).is_none(), "no rows before the CLI answers");
+        press(&mut rt, Key::Down);
+        assert_eq!(rt.state.selected.as_deref(), Some(LONG_NAME), "arrows leave the selection alone while there are no rows");
+
+        drop(hold);
+        wait_for(&mut rt, |cli| matches!(cli, Cli::Ready { .. }));
+        assert_ne!(CHECKED_ON.get(), Some(&std::thread::current().id()), "the check ran on another thread");
+        assert_shows(&rt, &sandbox::SAMPLES[0]);
+        assert_eq!(text_of(&rt, "cli-version").as_deref(), Some("sbx v0.55.0"));
+    }
+
+    #[test]
+    fn a_missing_cli_shows_how_to_install_it_and_retry_finds_it() {
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        fn installed_after_first_look() -> Cli {
+            if CALLS.fetch_add(1, Ordering::SeqCst) == 0 { Cli::Missing } else { sample_ready() }
+        }
+
+        let mut rt = launch((900.0, 600.0), installed_after_first_look);
+        wait_for(&mut rt, |cli| *cli == Cli::Missing);
+        assert_eq!(text_of(&rt, "setup-title").as_deref(), Some("Docker Sandboxes isn't installed"));
+        assert_eq!(text_of(&rt, "setup-install").as_deref(), Some(sbx::INSTALL_COMMANDS));
+        assert!(rt.find("setup-docs").is_some(), "links to the install guide");
+        assert!(rt.find(LONG_NAME).is_none(), "no rows without the CLI");
+
+        click(&mut rt, "setup-retry");
+        wait_for(&mut rt, |cli| matches!(cli, Cli::Ready { .. }));
+        assert_eq!(CALLS.load(Ordering::SeqCst), 2);
+        assert_shows(&rt, &sandbox::SAMPLES[0]);
+    }
+
+    #[test]
+    fn a_failing_cli_shows_what_it_said_and_retry_asks_again() {
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        fn broken() -> Cli {
+            CALLS.fetch_add(1, Ordering::SeqCst);
+            Cli::Failed { message: "error: sandboxd is not running".into() }
+        }
+
+        let mut rt = launch((900.0, 600.0), broken);
+        wait_for(&mut rt, |cli| matches!(cli, Cli::Failed { .. }));
+        assert_eq!(text_of(&rt, "setup-title").as_deref(), Some("Docker Sandboxes didn't respond"));
+        assert_eq!(text_of(&rt, "setup-error").as_deref(), Some("error: sandboxd is not running"));
+
+        click(&mut rt, "setup-retry");
+        wait_for(&mut rt, |_| CALLS.load(Ordering::SeqCst) == 2);
+        wait_for(&mut rt, |cli| matches!(cli, Cli::Failed { .. }));
+        assert!(rt.find("setup-retry").is_some(), "Retry stays for another try");
     }
 }
