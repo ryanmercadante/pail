@@ -62,15 +62,17 @@ fn start_check(s: &mut State) {
 }
 
 /// Moves the selection `by` rows, stopping at the ends, or selects the first row when none is.
-fn step_selection(s: &mut State, by: isize) {
+/// False when there are no rows to move through.
+fn step_selection(s: &mut State, by: isize) -> bool {
     let rows = rows(s);
-    if rows.is_empty() { return }
+    if rows.is_empty() { return false }
     let at = s.selected.as_deref().and_then(|name| rows.iter().position(|r| r.name == name));
     let next = match at {
         Some(i) => i.saturating_add_signed(by).min(rows.len().saturating_sub(1)),
         None => 0,
     };
     s.selected = rows.get(next).map(|r| r.name.to_owned());
+    true
 }
 
 /// While the list has focus it moves the selection itself; this covers the arrows before
@@ -80,9 +82,8 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     match ev.key {
         Key::Up => step_selection(s, -1),
         Key::Down => step_selection(s, 1),
-        _ => return false,
+        _ => false,
     }
-    true
 }
 
 fn view(s: &State, cx: &mut Cx<State>) -> El {
@@ -307,11 +308,15 @@ mod tests {
     #[test]
     fn every_sample_shows_its_whole_status() {
         let mut rt = runtime((900.0, 600.0));
-        drag_divider(&mut rt, -(SIDEBAR_DEFAULT - SIDEBAR_MIN));
-        for sb in sandbox::SAMPLES {
-            let name = sb.name;
-            let [x, _, w, _] = rect(&rt, &format!("{name}/sandbox-status"));
-            assert!(x + w <= SIDEBAR_MIN, "{name}'s status fits a {SIDEBAR_MIN}-point sidebar");
+        drag_divider(&mut rt, 1000.0);
+        let status = |rt: &Runtime<State>, name: &str| rect(rt, &format!("{name}/sandbox-status"));
+        let wide: Vec<[f32; 4]> = sandbox::SAMPLES.iter().map(|sb| status(&rt, sb.name)).collect();
+        drag_divider(&mut rt, -(SIDEBAR_MAX - SIDEBAR_MIN));
+        assert_eq!(rt.state.sidebar.width(), SIDEBAR_MIN);
+        for (sb, wide) in sandbox::SAMPLES.iter().zip(wide) {
+            let [x, _, w, _] = status(&rt, sb.name);
+            assert!(x + w <= SIDEBAR_MIN, "{}'s status fits a {SIDEBAR_MIN}-point sidebar", sb.name);
+            assert_eq!(w, wide[2], "{}'s status keeps its full width", sb.name);
         }
     }
 
@@ -442,5 +447,19 @@ mod tests {
         wait_for(&mut rt, |_| CALLS.load(Ordering::SeqCst) == 2);
         wait_for(&mut rt, |cli| matches!(cli, Cli::Failed { .. }));
         assert!(rt.find("setup-retry").is_some(), "Retry stays for another try");
+    }
+
+    #[test]
+    fn a_long_error_scrolls_and_leaves_retry_in_the_card() {
+        fn wordy() -> Cli {
+            let line = "error: something went wrong in a way that takes a long sentence to explain properly";
+            Cli::Failed { message: [line; 12].join("\n") }
+        }
+        let mut rt = launch(MIN_WINDOW, wordy);
+        wait_for(&mut rt, |cli| matches!(cli, Cli::Failed { .. }));
+        drag_divider(&mut rt, 1000.0);
+        let [_, card_y, _, card_h] = rect(&rt, "main-pane");
+        let [_, y, _, h] = rect(&rt, "setup-retry");
+        assert!(y + h <= card_y + card_h, "Retry ends at {} inside a card ending at {}", y + h, card_y + card_h);
     }
 }
