@@ -1,19 +1,25 @@
-//! Pail, step 5: finds Docker's `sbx` CLI in the background and asks for its version, with
-//! install steps and Retry when it's missing. Once it answers, hardcoded sandbox rows fill the
-//! resizable sidebar, and selecting one shows its details in the floating card beside it.
+//! Pail, step 6: finds Docker's `sbx` CLI in the background, then lists your sandboxes with
+//! `sbx ls` in a resizable sidebar. Selecting one shows its details in the floating card beside
+//! it. Until there's a sandbox to show, the card says why: no CLI, still loading, none yet, or a
+//! failed command.
 
 #![forbid(unsafe_code)]
 
 mod detail;
+mod inventory;
+mod notice;
 mod sandbox;
 mod sbx;
 mod setup;
 mod status;
 
+use std::path::Path;
+
 use rune::{AppHandle, AppSpec, Chrome, Cx, El, Key, KeyEvent, Mods, Tx, text};
 use rune_kit::Kit;
 use rune_kit::shell::{PaneState, Sidebar, SidebarRow, SplitView};
 
+use inventory::Inventory;
 use sandbox::Sandbox;
 use sbx::Cli;
 
@@ -28,36 +34,77 @@ const INSET: f32 = 8.0;
 /// narrower than the widest sidebar plus the narrowest card.
 const MIN_WINDOW: (f32, f32) = (SIDEBAR_MAX + DETAIL_MIN + INSET, 400.0);
 
+/// The blocking `sbx` calls, run off the UI thread: the real ones, or stand-ins in tests.
+#[derive(Clone, Copy)]
+struct Backend {
+    check: fn() -> Cli,
+    list: fn(&Path) -> Result<Vec<Sandbox>, String>,
+}
+
+const SBX: Backend = Backend { check: sbx::check, list: sbx::list };
+
 struct State {
     /// Kept in points, so resizing the window leaves the sidebar's width alone.
     sidebar: PaneState,
     /// By name, so a selection can outlive a refresh of the list.
     selected: Option<String>,
     cli: Cli,
-    /// Finds and asks the CLI, off the UI thread: `sbx::check`, or a stand-in in tests.
-    check: fn() -> Cli,
-    /// Brings the check's answer back to the UI thread.
+    inventory: Inventory,
+    backend: Backend,
+    /// Brings background answers back to the UI thread.
     handle: AppHandle<State>,
 }
 
-/// The sandboxes to list: none until the CLI answers.
-fn rows(s: &State) -> &'static [Sandbox] {
-    match s.cli {
-        Cli::Ready { .. } => sandbox::SAMPLES,
-        _ => &[],
+/// The sandboxes to list: none until `sbx ls` answers.
+fn rows(s: &State) -> &[Sandbox] {
+    s.inventory.sandboxes()
+}
+
+/// Runs `work` on a task thread and applies its answer with `apply` back on the UI thread.
+fn in_background<T: Send + 'static>(s: &State, name: &str, work: impl FnOnce() -> T + Send + 'static, apply: fn(&mut State, T)) -> Result<(), String> {
+    let handle = s.handle.clone();
+    rune::task::spawn(name, move || {
+        let answer = work();
+        handle.update(move |s, _| apply(s, answer));
+    })
+    .map_err(|e| format!("Couldn't start a background task: {e}"))
+}
+
+/// Looks for the CLI again, showing Checking until it answers, then lists the sandboxes.
+fn start_check(s: &mut State) {
+    s.cli = Cli::Checking;
+    s.inventory = Inventory::Loading;
+    let check = s.backend.check;
+    if let Err(message) = in_background(s, "sbx version", check, checked) {
+        s.cli = Cli::Failed { message };
     }
 }
 
-/// Looks for the CLI again on a task thread, showing Checking until it answers.
-fn start_check(s: &mut State) {
-    s.cli = Cli::Checking;
-    let (check, handle) = (s.check, s.handle.clone());
-    let spawned = rune::task::spawn("sbx version", move || {
-        let cli = check();
-        handle.update(move |s, _| s.cli = cli);
-    });
-    if let Err(e) = spawned {
-        s.cli = Cli::Failed { message: format!("Couldn't start a background task: {e}") };
+fn checked(s: &mut State, cli: Cli) {
+    s.cli = cli;
+    start_list(s);
+}
+
+/// Asks `sbx ls` for the sandboxes, once the CLI is ready.
+fn start_list(s: &mut State) {
+    let Cli::Ready { path, .. } = &s.cli else { return };
+    s.inventory = Inventory::Loading;
+    let (list, path) = (s.backend.list, path.clone());
+    if let Err(message) = in_background(s, "sbx ls", move || list(&path), listed) {
+        s.inventory = Inventory::Failed(message);
+    }
+}
+
+/// Keeps the selection while its sandbox is still listed, or else selects the first one.
+fn listed(s: &mut State, answer: Result<Vec<Sandbox>, String>) {
+    s.inventory = match answer {
+        Ok(list) => Inventory::Loaded(list),
+        Err(message) => Inventory::Failed(message),
+    };
+    let rows = rows(s);
+    let kept = s.selected.as_deref().is_some_and(|name| rows.iter().any(|r| r.name == name));
+    if !kept {
+        s.selected = rows.first().map(|r| r.name.clone());
     }
 }
 
@@ -68,10 +115,10 @@ fn step_selection(s: &mut State, by: isize) -> bool {
     if rows.is_empty() { return false }
     let at = s.selected.as_deref().and_then(|name| rows.iter().position(|r| r.name == name));
     let next = match at {
-        Some(i) => i.saturating_add_signed(by).min(rows.len().saturating_sub(1)),
+        Some(i) => i.saturating_add_signed(by).min(rows.len() - 1),
         None => 0,
     };
-    s.selected = rows.get(next).map(|r| r.name.to_owned());
+    s.selected = Some(rows[next].name.clone());
     true
 }
 
@@ -89,17 +136,21 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
 fn view(s: &State, cx: &mut Cx<State>) -> El {
     let k = Kit::neutral(cx.system_dark());
     let mut sidebar = rows(s).iter().fold(Sidebar::new().label("Sandboxes"), |list, sb| {
-        let name = sb.name;
-        let row = SidebarRow::new(name)
-            .trailing(status::badge(sb.status, &k))
-            .selected(s.selected.as_deref() == Some(name))
-            .on_select(move |s: &mut State, _: &mut Tx| s.selected = Some(name.to_owned()));
+        let name = sb.name.clone();
+        let select = name.clone();
+        let row = SidebarRow::new(name.clone())
+            .trailing(status::badge(&sb.status, &k))
+            .selected(s.selected.as_deref() == Some(name.as_str()))
+            .on_select(move |s: &mut State, _: &mut Tx| s.selected = Some(select.clone()));
         list.child(row.build(&k).key(name))
     });
     let card = match &s.cli {
         Cli::Ready { version, .. } => {
             sidebar = sidebar.footer(text(format!("sbx {version}")).key("cli-version").font(k.ty.small).color(k.c.text_faint));
-            detail::view(s.selected.as_deref().and_then(sandbox::find), &k)
+            match rows(s) {
+                [] => inventory::view(&s.inventory, &k, |s: &mut State, _: &mut Tx| start_list(s)),
+                rows => detail::view(s.selected.as_deref().and_then(|name| rows.iter().find(|r| r.name == name)), &k),
+            }
         }
         cli => setup::view(cli, &k, |s: &mut State, _: &mut Tx| start_check(s)),
     };
@@ -113,21 +164,25 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
 
 /// The whole app, shared by `main` and the headless tests so both run the same spec.
 fn app() -> rune::App<State> {
-    app_with(sbx::check)
+    app_with(SBX)
 }
 
-/// The app with `check` standing in for finding and asking the CLI.
-fn app_with(check: fn() -> Cli) -> rune::App<State> {
+/// The app with `backend` standing in for `sbx`.
+fn app_with(backend: Backend) -> rune::App<State> {
     let spec = AppSpec {
         min_size: Some(MIN_WINDOW),
         on_key: Some(on_key),
-        // Starting states for headless snapshots: `cargo run -- --snap out.png --scene empty`.
+        // Starting states for headless snapshots: `cargo run -- --snap out.png --scene ready`.
         scenes: &[
-            ("ready", |s| s.cli = sample_ready()),
-            ("empty", |s| { s.cli = sample_ready(); s.selected = None }),
-            ("no-workspace", |s| { s.cli = sample_ready(); s.selected = Some("shell-scratch".into()) }),
+            ("ready", |s| sample_scene(s, None)),
+            ("no-selection", |s| { sample_scene(s, None); s.selected = None }),
+            ("no-workspace", |s| sample_scene(s, Some("shell-scratch"))),
+            ("two-workspaces", |s| sample_scene(s, Some("claude-api-server"))),
             ("cli-missing", |s| s.cli = Cli::Missing),
             ("cli-failed", |s| s.cli = Cli::Failed { message: "error: sandboxd is not running\nRun `sbx daemon start` and try again.".into() }),
+            ("list-loading", |s| s.cli = sample_ready()),
+            ("list-empty", |s| { s.cli = sample_ready(); s.inventory = Inventory::Loaded(Vec::new()) }),
+            ("list-failed", |s| { s.cli = sample_ready(); s.inventory = Inventory::Failed("You are not signed in to Docker.\nRun `sbx login` and try again.".into()) }),
         ],
         // `App::init` below builds the state, since it needs the app's handle.
         ..AppSpec::new("Pail", (900.0, 600.0), || unreachable!("App::init builds the state"), view)
@@ -138,9 +193,10 @@ fn app_with(check: fn() -> Cli) -> rune::App<State> {
     let (handle, ready) = (app.handle(), app.handle());
     app.init(move || State {
         sidebar: PaneState::new(SIDEBAR_DEFAULT).range(SIDEBAR_MIN, SIDEBAR_MAX),
-        selected: sandbox::SAMPLES.first().map(|s| s.name.to_owned()),
+        selected: None,
         cli: Cli::Checking,
-        check,
+        inventory: Inventory::Loading,
+        backend,
         handle,
     })
     // The first check starts once the window is up, so launch never waits on it.
@@ -152,6 +208,13 @@ fn sample_ready() -> Cli {
     Cli::Ready { path: "/opt/homebrew/bin/sbx".into(), version: "v0.55.0".into() }
 }
 
+/// The samples listed, with `selected` (or the first) selected.
+fn sample_scene(s: &mut State, selected: Option<&str>) {
+    s.cli = sample_ready();
+    listed(s, Ok(sandbox::samples()));
+    if let Some(name) = selected { s.selected = Some(name.into()) }
+}
+
 fn main() {
     app().run();
 }
@@ -161,31 +224,48 @@ mod tests {
     use super::*;
     use rune::{Env, Runtime};
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::path::PathBuf;
     use std::sync::{Mutex, OnceLock};
     use std::thread::ThreadId;
     use std::time::Duration;
 
-    const LONG_NAME: &str = sandbox::SAMPLES[0].name;
+    const LONG_NAME: &str = "codex-docker-sandboxes-desktop-manager-experiment";
 
-    /// The app once the CLI has answered, through the same background check as a launch.
+    fn samples() -> Vec<Sandbox> { sandbox::samples() }
+
+    fn list_samples(_: &Path) -> Result<Vec<Sandbox>, String> { Ok(samples()) }
+
+    fn loaded(s: &State) -> bool { matches!(s.inventory, Inventory::Loaded(_)) }
+
+    /// The app once `sbx ls` has listed the samples, through the same background calls as a launch.
     fn runtime(size: (f32, f32)) -> Runtime<State> {
         let mut rt = launch(size, sample_ready);
-        wait_for(&mut rt, |cli| matches!(cli, Cli::Ready { .. }));
+        wait_until(&mut rt, loaded);
+        assert_eq!(rt.state.inventory.sandboxes()[0].name, LONG_NAME);
         rt
     }
 
-    /// The app just launched, with `check` standing in for the CLI.
+    /// The app just launched, with `check` standing in for finding the CLI and the samples listed.
     fn launch(size: (f32, f32), check: fn() -> Cli) -> Runtime<State> {
-        let mut rt = app_with(check).headless_runtime_with_on_ready(size, Env { system_dark: true, scale: 2.0 });
+        launch_with(size, Backend { check, list: list_samples })
+    }
+
+    fn launch_with(size: (f32, f32), backend: Backend) -> Runtime<State> {
+        let mut rt = app_with(backend).headless_runtime_with_on_ready(size, Env { system_dark: true, scale: 2.0 });
         rt.frame(0.0);
         rt
     }
 
     /// Runs frames until the background check's answer satisfies `done`.
     fn wait_for(rt: &mut Runtime<State>, done: impl Fn(&Cli) -> bool) {
+        wait_until(rt, |s| done(&s.cli));
+    }
+
+    /// Runs frames until background answers leave the state satisfying `done`.
+    fn wait_until(rt: &mut Runtime<State>, done: impl Fn(&State) -> bool) {
         let start = std::time::Instant::now();
-        while !done(&rt.state.cli) {
-            assert!(start.elapsed() < Duration::from_secs(5), "still {:?}", rt.state.cli);
+        while !done(&rt.state) {
+            assert!(start.elapsed() < Duration::from_secs(5), "still {:?} with {:?}", rt.state.cli, rt.state.inventory);
             std::thread::sleep(Duration::from_millis(2));
             rt.frame(1.0 / 60.0);
         }
@@ -203,9 +283,13 @@ mod tests {
 
     fn rect(rt: &Runtime<State>, key: &str) -> [f32; 4] { rt.presented(key).unwrap().0 }
 
-    /// The text drawn by the element whose path ends with `path`.
-    fn text_of(rt: &Runtime<State>, path: &str) -> Option<String> {
-        rt.elements().into_iter().find(|e| e.path.ends_with(&format!("/{path}")) || e.path == path).and_then(|e| e.text)
+    /// The text drawn by the element whose keys end with `keys` (`"setup/title"`), ignoring the
+    /// unkeyed elements between them, which Rune's paths list as `#0`, `#1`, ...
+    fn text_of(rt: &Runtime<State>, keys: &str) -> Option<String> {
+        let want: Vec<&str> = keys.split('/').collect();
+        rt.elements().into_iter()
+            .find(|e| e.path.split('/').filter(|seg| !seg.starts_with('#')).collect::<Vec<_>>().ends_with(&want))
+            .and_then(|e| e.text)
     }
 
     fn press(rt: &mut Runtime<State>, key: Key) {
@@ -220,12 +304,13 @@ mod tests {
         settle(rt);
     }
 
-    /// The card shows `sb`'s name, workspace and agent.
-    fn assert_shows(rt: &Runtime<State>, sb: &sandbox::Sandbox) {
-        assert_eq!(rt.state.selected.as_deref(), Some(sb.name));
-        assert_eq!(text_of(rt, "detail-name").as_deref(), Some(sb.name));
-        assert_eq!(text_of(rt, "detail-workspace/value").as_deref(), Some(sb.workspace.unwrap_or("None")));
-        assert_eq!(text_of(rt, "detail-agent/value").as_deref(), Some(sb.agent));
+    /// The card shows `sb`'s name, workspaces and agent.
+    fn assert_shows(rt: &Runtime<State>, sb: &Sandbox) {
+        let workspaces = if sb.workspaces.is_empty() { "None".to_owned() } else { sb.workspaces.join("\n") };
+        assert_eq!(rt.state.selected.as_deref(), Some(sb.name.as_str()));
+        assert_eq!(text_of(rt, "detail-name"), Some(sb.name.clone()));
+        assert_eq!(text_of(rt, "detail-workspace/value"), Some(workspaces));
+        assert_eq!(text_of(rt, "detail-agent/value"), Some(sb.agent.clone()));
     }
 
     fn drag_divider(rt: &mut Runtime<State>, dx: f32) {
@@ -310,11 +395,11 @@ mod tests {
         let mut rt = runtime((900.0, 600.0));
         drag_divider(&mut rt, 1000.0);
         let status = |rt: &Runtime<State>, name: &str| rect(rt, &format!("{name}/sandbox-status"));
-        let wide: Vec<[f32; 4]> = sandbox::SAMPLES.iter().map(|sb| status(&rt, sb.name)).collect();
+        let wide: Vec<[f32; 4]> = samples().iter().map(|sb| status(&rt, &sb.name)).collect();
         drag_divider(&mut rt, -(SIDEBAR_MAX - SIDEBAR_MIN));
         assert_eq!(rt.state.sidebar.width(), SIDEBAR_MIN);
-        for (sb, wide) in sandbox::SAMPLES.iter().zip(wide) {
-            let [x, _, w, _] = status(&rt, sb.name);
+        for (sb, wide) in samples().iter().zip(wide) {
+            let [x, _, w, _] = status(&rt, &sb.name);
             assert!(x + w <= SIDEBAR_MIN, "{}'s status fits a {SIDEBAR_MIN}-point sidebar", sb.name);
             assert_eq!(w, wide[2], "{}'s status keeps its full width", sb.name);
         }
@@ -323,14 +408,15 @@ mod tests {
     #[test]
     fn the_first_sandbox_starts_selected() {
         let rt = runtime((900.0, 600.0));
-        assert_shows(&rt, &sandbox::SAMPLES[0]);
+        assert_shows(&rt, &samples()[0]);
     }
 
     #[test]
     fn clicking_a_row_shows_its_sandbox() {
         let mut rt = runtime((900.0, 600.0));
-        for sb in [&sandbox::SAMPLES[3], &sandbox::SAMPLES[6], &sandbox::SAMPLES[1]] {
-            click(&mut rt, sb.name);
+        let all = samples();
+        for sb in [&all[3], &all[6], &all[2], &all[1]] {
+            click(&mut rt, &sb.name);
             assert_shows(&rt, sb);
         }
     }
@@ -339,23 +425,23 @@ mod tests {
     fn arrow_keys_step_through_the_rows_before_anything_has_focus() {
         let mut rt = runtime((900.0, 600.0));
         press(&mut rt, Key::Down);
-        assert_shows(&rt, &sandbox::SAMPLES[1]);
+        assert_shows(&rt, &samples()[1]);
         press(&mut rt, Key::Up);
         press(&mut rt, Key::Up);
-        assert_shows(&rt, &sandbox::SAMPLES[0]);
+        assert_shows(&rt, &samples()[0]);
         for _ in 0..20 { press(&mut rt, Key::Down); }
-        assert_shows(&rt, sandbox::SAMPLES.last().unwrap());
+        assert_shows(&rt, samples().last().unwrap());
     }
 
     #[test]
     fn arrow_keys_step_through_the_rows_after_a_click() {
         let mut rt = runtime((900.0, 600.0));
-        click(&mut rt, sandbox::SAMPLES[2].name);
+        click(&mut rt, &samples()[2].name);
         press(&mut rt, Key::Down);
-        assert_shows(&rt, &sandbox::SAMPLES[3]);
+        assert_shows(&rt, &samples()[3]);
         press(&mut rt, Key::Up);
         press(&mut rt, Key::Up);
-        assert_shows(&rt, &sandbox::SAMPLES[1]);
+        assert_shows(&rt, &samples()[1]);
     }
 
     #[test]
@@ -365,7 +451,7 @@ mod tests {
         settle(&mut rt);
         assert_eq!(text_of(&rt, "detail-empty").as_deref(), Some("No sandbox selected"));
         press(&mut rt, Key::Down);
-        assert_shows(&rt, &sandbox::SAMPLES[0]);
+        assert_shows(&rt, &samples()[0]);
     }
 
     #[test]
@@ -398,15 +484,15 @@ mod tests {
         let mut rt = launch((900.0, 600.0), held_check);
         settle(&mut rt);
         assert_eq!(rt.state.cli, Cli::Checking);
-        assert_eq!(text_of(&rt, "setup-title").as_deref(), Some("Looking for Docker Sandboxes…"));
+        assert_eq!(text_of(&rt, "setup/title").as_deref(), Some("Looking for Docker Sandboxes…"));
         assert!(rt.find(LONG_NAME).is_none(), "no rows before the CLI answers");
         press(&mut rt, Key::Down);
-        assert_eq!(rt.state.selected.as_deref(), Some(LONG_NAME), "arrows leave the selection alone while there are no rows");
+        assert_eq!(rt.state.selected, None, "arrows select nothing while there are no rows");
 
         drop(hold);
-        wait_for(&mut rt, |cli| matches!(cli, Cli::Ready { .. }));
+        wait_until(&mut rt, loaded);
         assert_ne!(CHECKED_ON.get(), Some(&std::thread::current().id()), "the check ran on another thread");
-        assert_shows(&rt, &sandbox::SAMPLES[0]);
+        assert_shows(&rt, &samples()[0]);
         assert_eq!(text_of(&rt, "cli-version").as_deref(), Some("sbx v0.55.0"));
     }
 
@@ -419,15 +505,15 @@ mod tests {
 
         let mut rt = launch((900.0, 600.0), installed_after_first_look);
         wait_for(&mut rt, |cli| *cli == Cli::Missing);
-        assert_eq!(text_of(&rt, "setup-title").as_deref(), Some("Docker Sandboxes isn't installed"));
-        assert_eq!(text_of(&rt, "setup-install").as_deref(), Some(sbx::INSTALL_COMMANDS));
+        assert_eq!(text_of(&rt, "setup/title").as_deref(), Some("Docker Sandboxes isn't installed"));
+        assert_eq!(text_of(&rt, "setup/code").as_deref(), Some(sbx::INSTALL_COMMANDS));
         assert!(rt.find("setup-docs").is_some(), "links to the install guide");
         assert!(rt.find(LONG_NAME).is_none(), "no rows without the CLI");
 
         click(&mut rt, "setup-retry");
-        wait_for(&mut rt, |cli| matches!(cli, Cli::Ready { .. }));
+        wait_until(&mut rt, loaded);
         assert_eq!(CALLS.load(Ordering::SeqCst), 2);
-        assert_shows(&rt, &sandbox::SAMPLES[0]);
+        assert_shows(&rt, &samples()[0]);
     }
 
     #[test]
@@ -440,8 +526,8 @@ mod tests {
 
         let mut rt = launch((900.0, 600.0), broken);
         wait_for(&mut rt, |cli| matches!(cli, Cli::Failed { .. }));
-        assert_eq!(text_of(&rt, "setup-title").as_deref(), Some("Docker Sandboxes didn't respond"));
-        assert_eq!(text_of(&rt, "setup-error").as_deref(), Some("error: sandboxd is not running"));
+        assert_eq!(text_of(&rt, "setup/title").as_deref(), Some("Docker Sandboxes didn't respond"));
+        assert_eq!(text_of(&rt, "setup/code").as_deref(), Some("error: sandboxd is not running"));
 
         click(&mut rt, "setup-retry");
         wait_for(&mut rt, |_| CALLS.load(Ordering::SeqCst) == 2);
@@ -461,5 +547,99 @@ mod tests {
         let [_, card_y, _, card_h] = rect(&rt, "main-pane");
         let [_, y, _, h] = rect(&rt, "setup-retry");
         assert!(y + h <= card_y + card_h, "Retry ends at {} inside a card ending at {}", y + h, card_y + card_h);
+    }
+
+    #[test]
+    fn a_sandbox_created_with_the_cli_is_listed_with_its_details() {
+        fn one(_: &Path) -> Result<Vec<Sandbox>, String> {
+            Ok(vec![Sandbox { name: "opencode-learn".into(), status: "stopped".into(), agent: "opencode".into(), workspaces: vec!["/Users/dev/learn ai/starter".into()] }])
+        }
+        let mut rt = launch_with((900.0, 600.0), Backend { check: sample_ready, list: one });
+        wait_until(&mut rt, loaded);
+        assert!(rt.find("opencode-learn").is_some(), "its row is listed");
+        assert_shows(&rt, &one(Path::new("/")).unwrap()[0]);
+    }
+
+    #[test]
+    fn the_list_comes_from_the_sbx_that_answered_and_shows_loading_until_then() {
+        static ASKED: Mutex<Option<PathBuf>> = Mutex::new(None);
+        static GO: Mutex<()> = Mutex::new(());
+        fn held_list(sbx: &Path) -> Result<Vec<Sandbox>, String> {
+            *ASKED.lock().unwrap() = Some(sbx.to_owned());
+            let _go = GO.lock().unwrap();
+            Ok(samples())
+        }
+
+        let hold = GO.lock().unwrap();
+        let mut rt = launch_with((900.0, 600.0), Backend { check: sample_ready, list: held_list });
+        wait_for(&mut rt, |cli| matches!(cli, Cli::Ready { .. }));
+        assert_eq!(rt.state.inventory, Inventory::Loading);
+        assert_eq!(text_of(&rt, "inventory/title").as_deref(), Some("Loading sandboxes…"));
+        assert!(rt.find(LONG_NAME).is_none(), "no rows until sbx ls answers");
+
+        drop(hold);
+        wait_until(&mut rt, loaded);
+        assert_eq!(ASKED.lock().unwrap().as_deref(), Some(Path::new("/opt/homebrew/bin/sbx")));
+        assert_shows(&rt, &samples()[0]);
+    }
+
+    #[test]
+    fn no_sandboxes_says_so_and_can_check_again() {
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        fn none(_: &Path) -> Result<Vec<Sandbox>, String> {
+            CALLS.fetch_add(1, Ordering::SeqCst);
+            Ok(Vec::new())
+        }
+
+        let mut rt = launch_with((900.0, 600.0), Backend { check: sample_ready, list: none });
+        wait_until(&mut rt, loaded);
+        assert_eq!(text_of(&rt, "inventory/title").as_deref(), Some("No sandboxes yet"));
+        assert_eq!(text_of(&rt, "detail-empty"), None, "not the nothing-selected card");
+        assert_eq!(rt.state.selected, None);
+
+        click(&mut rt, "inventory-reload");
+        wait_until(&mut rt, |s| loaded(s) && CALLS.load(Ordering::SeqCst) == 2);
+        assert_eq!(text_of(&rt, "inventory/title").as_deref(), Some("No sandboxes yet"));
+    }
+
+    #[test]
+    fn a_failed_list_shows_what_sbx_said_and_retry_lists_again() {
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        fn signed_out_then_in(_: &Path) -> Result<Vec<Sandbox>, String> {
+            match CALLS.fetch_add(1, Ordering::SeqCst) {
+                0 => Err("You are not signed in. Run: sbx login".into()),
+                _ => Ok(samples()),
+            }
+        }
+
+        let mut rt = launch_with((900.0, 600.0), Backend { check: sample_ready, list: signed_out_then_in });
+        wait_until(&mut rt, |s| matches!(s.inventory, Inventory::Failed(_)));
+        assert_eq!(text_of(&rt, "inventory/title").as_deref(), Some("Couldn't list sandboxes"));
+        assert_eq!(text_of(&rt, "inventory/code").as_deref(), Some("You are not signed in. Run: sbx login"));
+        assert_eq!(text_of(&rt, "cli-version").as_deref(), Some("sbx v0.55.0"), "the CLI itself is fine");
+
+        click(&mut rt, "inventory-reload");
+        wait_until(&mut rt, loaded);
+        assert_shows(&rt, &samples()[0]);
+    }
+
+    #[test]
+    fn a_new_list_keeps_the_selection_while_its_sandbox_is_still_there() {
+        let mut rt = runtime((900.0, 600.0));
+        click(&mut rt, &samples()[3].name);
+        rt.update(|s, _| listed(s, Ok(samples())));
+        settle(&mut rt);
+        assert_shows(&rt, &samples()[3]);
+
+        rt.update(|s, _| listed(s, Ok(samples().into_iter().skip(4).collect())));
+        settle(&mut rt);
+        assert_shows(&rt, &samples()[4]);
+    }
+
+    #[test]
+    fn a_sandbox_with_two_workspaces_lists_both() {
+        let mut rt = runtime((900.0, 600.0));
+        click(&mut rt, "claude-api-server");
+        assert_eq!(text_of(&rt, "detail-workspace/value").as_deref(), Some("/Users/dev/code/api-server\n/Users/dev/code/shared-protos"));
     }
 }

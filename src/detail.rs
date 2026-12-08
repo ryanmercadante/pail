@@ -1,4 +1,4 @@
-//! The detail card's contents: the selected sandbox's name, status, workspace and agent.
+//! The detail card's contents: the selected sandbox's name, status, workspaces and agent.
 
 use rune::{El, TextStyle, col, row, text};
 use rune_kit::Kit;
@@ -17,14 +17,15 @@ pub fn view(sandbox: Option<&Sandbox>, k: &Kit) -> El {
             .child(text(label.to_owned()).font(k.ty.small).color(k.c.text_faint))
             .child(text(value.to_owned()).key("value").font(k.ty.ui).color(ink).wrap())
     };
-    let workspace = match s.workspace {
-        Some(path) => field("detail-workspace", "Workspace", path, k.c.text_base),
-        None => field("detail-workspace", "Workspace", "None", k.c.text_faint),
+    let workspaces = match s.workspaces.as_slice() {
+        [] => field("detail-workspace", "Workspace", "None", k.c.text_faint),
+        [one] => field("detail-workspace", "Workspace", one, k.c.text_base),
+        many => field("detail-workspace", "Workspaces", &many.join("\n"), k.c.text_base),
     };
     col().key("detail-sandbox").w_full().padding(24.0).gap(16.0)
         .child(col().gap(6.0)
-            .child(text(s.name.to_owned()).key("detail-name").font(title).color(k.c.text_base).wrap())
-            .child(row().child(status::badge(s.status, k))))
-        .child(workspace)
-        .child(field("detail-agent", "Agent", s.agent, k.c.text_base))
+            .child(text(s.name.clone()).key("detail-name").font(title).color(k.c.text_base).wrap())
+            .child(row().child(status::badge(&s.status, k))))
+        .child(workspaces)
+        .child(field("detail-agent", "Agent", &s.agent, k.c.text_base))
 }

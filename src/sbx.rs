@@ -9,6 +9,8 @@ use std::process::{Command, Output, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
+use crate::sandbox::Sandbox;
+
 /// The only supported install on macOS: `brew trust docker/tap`, then `brew install docker/tap/sbx`.
 pub const INSTALL_DOCS: &str = "https://docs.docker.com/ai/sandboxes/install/";
 pub const INSTALL_COMMANDS: &str = "brew trust docker/tap\nbrew install docker/tap/sbx";
@@ -70,15 +72,48 @@ fn is_executable(path: &Path) -> bool {
 }
 
 fn version(path: PathBuf, timeout: Duration) -> Cli {
-    match run(&path, &["version", "--json"], timeout) {
-        Err(e) if e.kind() == io::ErrorKind::TimedOut => Cli::Failed { message: e.to_string() },
-        Err(e) => Cli::Failed { message: format!("Couldn't run {}: {e}", path.display()) },
-        Ok(out) if !out.status.success() => Cli::Failed { message: failure(&out) },
-        Ok(out) => match parse_version(&out.stdout) {
-            Some(version) => Cli::Ready { path, version },
-            None => Cli::Failed { message: format!("`sbx version --json` printed something Pail doesn't understand:\n{}", String::from_utf8_lossy(&out.stdout).trim()) },
-        },
+    let out = match run(&path, &["version", "--json"], timeout) {
+        Ok(out) if out.status.success() => out,
+        Ok(out) => return Cli::Failed { message: failure(&out) },
+        Err(e) => return Cli::Failed { message: not_run(&path, e) },
+    };
+    match parse_version(&out.stdout) {
+        Some(version) => Cli::Ready { path, version },
+        None => Cli::Failed { message: not_understood("sbx version --json", &out.stdout, None) },
     }
+}
+
+/// Every sandbox `sbx` knows, in the order it lists them; empty when there are none.
+pub fn list(sbx: &Path) -> Result<Vec<Sandbox>, String> {
+    list_with(sbx, TIMEOUT)
+}
+
+fn list_with(sbx: &Path, timeout: Duration) -> Result<Vec<Sandbox>, String> {
+    let out = match run(sbx, &["ls", "--json"], timeout) {
+        Ok(out) if out.status.success() => out,
+        Ok(out) => return Err(failure(&out)),
+        Err(e) => return Err(not_run(sbx, e)),
+    };
+    parse_list(&out.stdout).map_err(|e| not_understood("sbx ls --json", &out.stdout, Some(e)))
+}
+
+/// A bare JSON array (since `sbx` v0.48.0). Docker doesn't say what an empty inventory prints, so
+/// `[]`, `null` and no output at all each read as none.
+fn parse_list(json: &[u8]) -> serde_json::Result<Vec<Sandbox>> {
+    if json.trim_ascii().is_empty() { return Ok(Vec::new()) }
+    Ok(serde_json::from_slice::<Option<Vec<Sandbox>>>(json)?.unwrap_or_default())
+}
+
+fn not_run(sbx: &Path, e: io::Error) -> String {
+    match e.kind() {
+        io::ErrorKind::TimedOut => e.to_string(),
+        _ => format!("Couldn't run {}: {e}", sbx.display()),
+    }
+}
+
+fn not_understood(command: &str, stdout: &[u8], why: Option<serde_json::Error>) -> String {
+    let why = why.map(|e| format!(" ({e})")).unwrap_or_default();
+    last_lines(format!("`{command}` printed something Pail doesn't understand{why}:\n{}", String::from_utf8_lossy(stdout).trim()))
 }
 
 /// Runs `sbx` with each argument passed as is, never through a shell, so spaces and punctuation in
@@ -122,11 +157,15 @@ fn drain(pipe: Option<impl Read + Send + 'static>) -> Receiver<Vec<u8>> {
 /// What a failed command said, preferring its error output, cut to its last few lines.
 fn failure(out: &Output) -> String {
     let said = |bytes: &[u8]| Some(String::from_utf8_lossy(bytes).trim().to_owned()).filter(|s| !s.is_empty());
-    let said = said(&out.stderr).or_else(|| said(&out.stdout)).unwrap_or_else(|| format!("sbx {}", out.status));
-    let lines: Vec<&str> = said.lines().collect();
+    last_lines(said(&out.stderr).or_else(|| said(&out.stdout)).unwrap_or_else(|| format!("sbx {}", out.status)))
+}
+
+/// The last [`FAILURE_LINES`] lines of `text`, marked when cut.
+fn last_lines(text: String) -> String {
+    let lines: Vec<&str> = text.lines().collect();
     match lines.len().checked_sub(FAILURE_LINES) {
         Some(cut) if cut > 0 => format!("…\n{}", lines[cut..].join("\n")),
-        _ => said,
+        _ => text,
     }
 }
 
@@ -277,5 +316,61 @@ mod tests {
         let json = br#"{"client":{"version":"v0.55.0","revision":"4e3a","build_id":"1"},"server":{"state":"running","version":"v0.55.0","api_version":"0.58.0"}}"#;
         assert_eq!(parse_version(json).as_deref(), Some("v0.55.0"));
         assert_eq!(parse_version(b"{}"), None);
+    }
+
+    /// `sbx ls --json` from v0.55.0, with one sandbox.
+    const LS_ONE: &str = r#"[
+  {
+    "name": "opencode-learn-ai-coding-starter",
+    "id": "f192992b-6e59-45bf-a879-a9c8b3dd71c5",
+    "agent": "opencode",
+    "status": "stopped",
+    "last_used_at": "2026-12-07T02:51:06.769424Z",
+    "mounts": [
+      "/Users/dev/learn-ai-coding-starter:/Users/dev/learn-ai-coding-starter",
+      "/Users/dev/Library/Application Support/com.docker.sandboxes/sandboxes/agent-skills:/home/agent/.config/opencode/skills:ro"
+    ],
+    "workspaces": ["/Users/dev/learn-ai-coding-starter"],
+    "created_at": "2026-12-07T02:49:28Z"
+  }
+]"#;
+
+    #[test]
+    fn parses_the_installed_clis_list() {
+        let want = Sandbox { name: "opencode-learn-ai-coding-starter".into(), status: "stopped".into(), agent: "opencode".into(), workspaces: vec!["/Users/dev/learn-ai-coding-starter".into()] };
+        assert_eq!(parse_list(LS_ONE.as_bytes()).unwrap(), vec![want]);
+    }
+
+    #[test]
+    fn an_empty_list_reads_as_none_however_its_printed() {
+        for empty in ["[]", "null", "", "  \n"] {
+            assert_eq!(parse_list(empty.as_bytes()).unwrap(), vec![], "{empty:?}");
+        }
+    }
+
+    #[test]
+    fn missing_or_null_fields_read_as_empty_and_unknown_ones_are_ignored() {
+        let got = parse_list(br#"[{"name":"a","workspaces":null,"agent":null,"detached":true,"ports":[8080]}]"#).unwrap();
+        assert_eq!(got, vec![Sandbox { name: "a".into(), ..Sandbox::default() }]);
+    }
+
+    #[test]
+    fn a_list_pail_cant_read_is_an_error() {
+        assert!(parse_list(br#"{"sandboxes":[]}"#).is_err(), "the pre-0.48 shape");
+        assert!(parse_list(br#"[{"status":"running"}]"#).is_err(), "a sandbox without a name");
+    }
+
+    #[test]
+    fn lists_through_the_cli() {
+        let d = Dir::new("ls");
+        let script = format!("#!/bin/sh\n[ \"$1\" = --no-input ] && [ \"$2\" = ls ] && [ \"$3\" = --json ] && [ $# -eq 3 ] || exit 3\ncat <<'EOF'\n{LS_ONE}\nEOF\n");
+        let sbx = d.file("bin dir", "sbx", &script, 0o755);
+        assert_eq!(list_with(&sbx, TIMEOUT).unwrap().len(), 1);
+
+        let broken = d.file("broken", "sbx", "#!/bin/sh\necho 'You are not signed in. Run: sbx login' >&2\nexit 1\n", 0o755);
+        assert_eq!(list_with(&broken, TIMEOUT), Err("You are not signed in. Run: sbx login".into()));
+        let garbled = d.file("garbled", "sbx", "#!/bin/sh\necho 'NAME  STATUS'\n", 0o755);
+        let message = list_with(&garbled, TIMEOUT).unwrap_err();
+        assert!(message.starts_with("`sbx ls --json` printed something Pail doesn't understand") && message.ends_with("NAME  STATUS"), "{message}");
     }
 }

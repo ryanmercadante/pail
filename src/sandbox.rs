@@ -1,30 +1,44 @@
-//! A sandbox as Pail shows it, and hardcoded samples until Pail reads them from Docker.
+//! A sandbox as `sbx ls --json` lists it, and samples for snapshots and tests.
 
+use serde::{Deserialize, Deserializer};
+
+/// One entry of `sbx ls --json`. Fields Pail doesn't use yet (`id`, `mounts`, timestamps) are
+/// ignored, and missing or `null` ones read as empty, so a newer `sbx` adding or dropping fields
+/// still lists.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 pub struct Sandbox {
-    pub name: &'static str,
-    /// As `sbx ls --json` spells it: `running`, `stopped`, ...
-    pub status: &'static str,
-    pub agent: &'static str,
-    /// The host folder the agent works on. `sbx create` without a path gives a sandbox none.
-    pub workspace: Option<&'static str>,
+    pub name: String,
+    /// As `sbx` spells it: `running`, `stopped`, ...
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub status: String,
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub agent: String,
+    /// The host folders the agent works on. `sbx create` without a path gives a sandbox none.
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub workspaces: Vec<String>,
 }
 
-const fn sample(name: &'static str, status: &'static str, agent: &'static str, workspace: Option<&'static str>) -> Sandbox {
-    Sandbox { name, status, agent, workspace }
+/// Go's JSON encoder writes an empty list as `null`.
+fn null_as_empty<'de, D: Deserializer<'de>, T: Default + Deserialize<'de>>(d: D) -> Result<T, D::Error> {
+    Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
 }
 
 /// One per status Pail styles, with a mix of agents. The first name is long enough to overflow
-/// the sidebar, and one sandbox has no workspace.
-pub const SAMPLES: &[Sandbox] = &[
-    sample("codex-docker-sandboxes-desktop-manager-experiment", "running", "codex", Some("/Users/dev/code/docker-sandboxes-desktop-manager-experiment")),
-    sample("codex-pail", "stopped", "codex", Some("/Users/dev/code/pail")),
-    sample("claude-api-server", "creating", "claude", Some("/Users/dev/code/api-server")),
-    sample("opencode-website", "starting", "opencode", Some("/Users/dev/code/My Website")),
-    sample("codex-docs", "stopping", "codex", Some("/Users/dev/code/docs")),
-    sample("copilot-data-pipeline", "failed", "copilot", Some("/Users/dev/code/data-pipeline")),
-    sample("shell-scratch", "paused", "shell", None),
-];
-
-pub fn find(name: &str) -> Option<&'static Sandbox> {
-    SAMPLES.iter().find(|s| s.name == name)
+/// the sidebar, one sandbox has two workspaces and one has none.
+pub fn samples() -> Vec<Sandbox> {
+    let sample = |name: &str, status: &str, agent: &str, workspaces: &[&str]| Sandbox {
+        name: name.into(),
+        status: status.into(),
+        agent: agent.into(),
+        workspaces: workspaces.iter().map(|w| (*w).into()).collect(),
+    };
+    vec![
+        sample("codex-docker-sandboxes-desktop-manager-experiment", "running", "codex", &["/Users/dev/code/docker-sandboxes-desktop-manager-experiment"]),
+        sample("codex-pail", "stopped", "codex", &["/Users/dev/code/pail"]),
+        sample("claude-api-server", "creating", "claude", &["/Users/dev/code/api-server", "/Users/dev/code/shared-protos"]),
+        sample("opencode-website", "starting", "opencode", &["/Users/dev/code/My Website"]),
+        sample("codex-docs", "stopping", "codex", &["/Users/dev/code/docs"]),
+        sample("copilot-data-pipeline", "failed", "copilot", &["/Users/dev/code/data-pipeline"]),
+        sample("shell-scratch", "paused", "shell", &[]),
+    ]
 }
