@@ -18,7 +18,7 @@ mod status;
 use std::path::Path;
 
 use rune::machine::{Attempt, Seq};
-use rune::{AppHandle, AppSpec, Chrome, Cx, El, FileDialogOptions, Icon, Key, KeyEvent, MenuItem, Mods, Tx, row, text};
+use rune::{AppHandle, AppSpec, Chrome, Cx, El, FileDialogOptions, Icon, Key, KeyEvent, MenuItem, Mods, Tx, WakeKey, col, row, text};
 use rune_kit::shell::{PaneState, Sidebar, SidebarRow, SplitView};
 use rune_kit::{IconButton, IconButtonVariant, Kit};
 
@@ -37,6 +37,12 @@ const INSET: f32 = 8.0;
 /// Rune's shell doesn't squeeze the sidebar for a narrow window, so the window itself can't get
 /// narrower than the widest sidebar plus the narrowest card.
 const MIN_WINDOW: (f32, f32) = (SIDEBAR_MAX + DETAIL_MIN + INSET, 400.0);
+
+/// How often the list refreshes itself, in seconds: often while the window is in front, less
+/// often behind other windows. `sbx ls` takes about 0.15 s.
+const POLL_FRONT: f64 = 5.0;
+const POLL_BEHIND: f64 = 30.0;
+const POLL_WAKE: WakeKey = WakeKey::new(1);
 
 /// New Sandbox's icon: a pencil over an open square, as compose buttons draw it.
 static NEW_ICON: Icon = Icon {
@@ -67,6 +73,14 @@ struct State {
     /// older `sbx ls` can't overwrite a newer one.
     checks: Seq,
     listings: Seq,
+    /// The latest listing hasn't answered yet, so a timed refresh waits instead of piling up.
+    listing: bool,
+    /// Whether the window is in front, which sets how often the list refreshes itself.
+    focused: bool,
+    /// When, on the window's clock, the list next refreshes itself.
+    next_poll: f64,
+    /// Why refreshing a list already showing failed. The list stays up meanwhile.
+    refresh_failed: Option<String>,
     /// The New Sandbox form, shown as a dialog while open.
     draft: Draft,
     backend: Backend,
@@ -103,8 +117,10 @@ fn refresh(s: &mut State) {
 fn start_check(s: &mut State) {
     s.cli = Cli::Checking;
     s.inventory = Inventory::Loading;
+    s.refresh_failed = None;
     // Drop any listing still out from before.
     s.listings.next();
+    s.listing = false;
     let (check, attempt) = (s.backend.check, s.checks.next());
     if let Err(message) = in_background(s, "sbx version", move || (attempt, check()), |s, answer, _| checked(s, answer)) {
         s.cli = Cli::Failed { message };
@@ -125,26 +141,57 @@ fn start_list(s: &mut State) {
     if !matches!(s.inventory, Inventory::Loaded(_)) {
         s.inventory = Inventory::Loading;
     }
+    s.listing = true;
     if let Err(message) = in_background(s, "sbx ls", move || (attempt, list(&path)), |s, answer, _| listed(s, answer)) {
-        s.inventory = Inventory::Failed(message);
+        listed(s, (attempt, Err(message)));
     }
 }
 
 /// Applies the latest listing. The selection stays while its sandbox is listed and clears when it
-/// goes. The first list to arrive selects its first sandbox.
+/// goes. The first list to arrive selects its first sandbox. A failure replaces only a list that
+/// isn't showing yet; one already up stays, with a note in the sidebar.
 fn listed(s: &mut State, (attempt, answer): (Attempt, Result<Vec<Sandbox>, String>)) {
     if attempt != s.listings.current() { return }
+    s.listing = false;
     let first = !matches!(s.inventory, Inventory::Loaded(_));
     s.inventory = match answer {
         Ok(list) => Inventory::Loaded(list),
+        Err(message) if !first => {
+            s.refresh_failed = Some(message);
+            return;
+        }
         Err(message) => Inventory::Failed(message),
     };
+    s.refresh_failed = None;
     let rows = s.inventory.sandboxes();
     s.selected = match s.selected.take() {
         Some(name) if rows.iter().any(|r| r.name == name) => Some(name),
         None if first => rows.first().map(|r| r.name.clone()),
         _ => None,
     };
+}
+
+/// Refreshes the list on a timer, also while Pail is behind other windows, so changes made in
+/// Terminal or by `sbx` itself (such as a new sandbox stopping) show up on their own.
+fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
+    if !matches!(s.cli, Cli::Ready { .. }) { return false }
+    let due = clock >= s.next_poll;
+    if due {
+        s.next_poll = clock + if s.focused { POLL_FRONT } else { POLL_BEHIND };
+        if !s.listing { start_list(s) }
+    }
+    tx.wake_after_key(POLL_WAKE, std::time::Duration::from_secs_f64(s.next_poll - clock));
+    due
+}
+
+/// The window coming to the front refreshes at once, then often; going behind slows refreshing
+/// after the one already due.
+fn focus_changed(s: &mut State, focused: bool, tx: &mut Tx) {
+    s.focused = focused;
+    if focused {
+        refresh(s);
+        s.next_poll = tx.clock() + POLL_FRONT;
+    }
 }
 
 /// New Sandbox: opens the form, with the name field focused.
@@ -273,7 +320,11 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                     .child(text("Sandboxes").font(k.ty.small_medium).color(k.c.text_faint).grow(1.0))
                     .child(IconButton::new(&NEW_ICON).variant(IconButtonVariant::Ghost).label("New Sandbox").help("New Sandbox (⌘N)")
                         .on_press_tx(new_sandbox).build(&k).key("new-sandbox-button")))
-                .footer(text(format!("sbx {version}")).key("cli-version").font(k.ty.small).color(k.c.text_faint));
+                .footer(col().gap(2.0)
+                    .children(s.refresh_failed.as_ref().map(|message| {
+                        text("Couldn't refresh").key("refresh-failed").font(k.ty.small).color(k.c.warning.fg).help(message.clone())
+                    }))
+                    .child(text(format!("sbx {version}")).key("cli-version").font(k.ty.small).color(k.c.text_faint)));
             new_sandbox::dialog(&s.draft, rows(s), &k, &mut layer,
                 new_sandbox::Actions { access: |s: &mut State| &mut s.draft, choose: choose_folder, create });
             match rows(s) {
@@ -302,6 +353,7 @@ fn app_with(backend: Backend) -> rune::App<State> {
     let spec = AppSpec {
         min_size: Some(MIN_WINDOW),
         on_key: Some(on_key),
+        poll: Some(poll),
         // Starting states for headless snapshots: `cargo run -- --snap out.png --scene ready`.
         scenes: &[
             ("ready", |s| sample_scene(s, None)),
@@ -322,6 +374,7 @@ fn app_with(backend: Backend) -> rune::App<State> {
             ("cli-failed", |s| s.cli = Cli::Failed { message: "error: sandboxd is not running\nRun `sbx daemon start` and try again.".into() }),
             ("list-loading", |s| s.cli = sample_ready()),
             ("list-empty", |s| { s.cli = sample_ready(); s.inventory = Inventory::Loaded(Vec::new()) }),
+            ("refresh-failed", |s| { sample_scene(s, None); s.refresh_failed = Some("error: sandboxd is not running".into()) }),
             ("list-failed", |s| { s.cli = sample_ready(); s.inventory = Inventory::Failed("You are not signed in to Docker.\nRun `sbx login` and try again.".into()) }),
         ],
         // `App::init` below builds the state, since it needs the app's handle.
@@ -338,13 +391,17 @@ fn app_with(backend: Backend) -> rune::App<State> {
         inventory: Inventory::Loading,
         checks: Seq::default(),
         listings: Seq::default(),
+        listing: false,
+        focused: true,
+        next_poll: 0.0,
+        refresh_failed: None,
         draft: Draft::default(),
         backend,
         handle,
     })
     // The first check starts once the window is up, so launch never waits on it.
     .on_ready(move |_| ready.update(|s, _| start_check(s)))
-    .on_focus(|s, focused, _| if focused { refresh(s) })
+    .on_focus(focus_changed)
     .menu_item(MenuItem::new("New Sandbox…", new_sandbox).id("new-sandbox").menu("File")
         .key_equivalent("cmd+n".parse().expect("a valid shortcut")))
     .menu_item(MenuItem::new("Refresh", |s, _| refresh(s)).id("refresh").menu("View")
@@ -790,6 +847,115 @@ mod tests {
     fn refresh_and_wait(rt: &mut Runtime<State>, done: impl Fn(&State) -> bool) {
         rt.update(|s, _| refresh(s));
         wait_until(rt, done);
+    }
+
+    /// The window's clock, which the headless runtime steps virtually.
+    fn clock(rt: &mut Runtime<State>) -> f64 {
+        let mut now = 0.0;
+        rt.update(|_, tx| now = tx.clock());
+        now
+    }
+
+    /// Runs frames until the clock reaches `until`, letting background answers land as it goes.
+    fn step_to(rt: &mut Runtime<State>, until: f64) {
+        while clock(rt) < until {
+            rt.frame(0.05);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn status_of(s: &State, name: &str) -> Option<String> {
+        s.inventory.sandboxes().iter().find(|r| r.name == name).map(|r| r.status.clone())
+    }
+
+    #[test]
+    fn the_list_refreshes_itself_every_few_seconds_in_front() {
+        static LISTED: Mutex<Vec<Sandbox>> = Mutex::new(Vec::new());
+        fn current(_: &Path) -> Result<Vec<Sandbox>, String> { Ok(LISTED.lock().unwrap().clone()) }
+        *LISTED.lock().unwrap() = samples();
+        let mut rt = launch_with((900.0, 600.0), Backend { check: sample_ready, list: current, create: create_ok });
+        wait_until(&mut rt, loaded);
+
+        LISTED.lock().unwrap()[0].status = "stopped".into();
+        let due = rt.state.next_poll;
+        step_to(&mut rt, due - 0.1);
+        assert_eq!(status_of(&rt.state, LONG_NAME).as_deref(), Some("running"), "not before it's due");
+        step_to(&mut rt, due + 0.1);
+        wait_until(&mut rt, |s| status_of(s, LONG_NAME).as_deref() == Some("stopped"));
+        assert!((rt.state.next_poll - due - POLL_FRONT).abs() < 0.2, "the next comes {POLL_FRONT} s later: {} after {due}", rt.state.next_poll);
+        assert_shows(&rt, &LISTED.lock().unwrap()[0]);
+    }
+
+    #[test]
+    fn behind_other_windows_it_refreshes_every_thirty_seconds() {
+        static LISTED: Mutex<Vec<Sandbox>> = Mutex::new(Vec::new());
+        fn current(_: &Path) -> Result<Vec<Sandbox>, String> { Ok(LISTED.lock().unwrap().clone()) }
+        *LISTED.lock().unwrap() = samples();
+        let mut rt = launch_with((900.0, 600.0), Backend { check: sample_ready, list: current, create: create_ok });
+        wait_until(&mut rt, loaded);
+
+        rt.window_focus(false);
+        let due = rt.state.next_poll;
+        step_to(&mut rt, due + 0.1);
+        wait_until(&mut rt, |s| !s.listing);
+        let due = rt.state.next_poll;
+        assert!(due - clock(&mut rt) > POLL_BEHIND - 2.0, "the one already due runs, then they slow down");
+
+        LISTED.lock().unwrap()[1].status = "running".into();
+        step_to(&mut rt, due - 0.5);
+        assert_eq!(status_of(&rt.state, "codex-pail").as_deref(), Some("stopped"), "not before it's due");
+        step_to(&mut rt, due + 0.1);
+        wait_until(&mut rt, |s| status_of(s, "codex-pail").as_deref() == Some("running"));
+
+        LISTED.lock().unwrap()[1].status = "stopped".into();
+        rt.window_focus(true);
+        wait_until(&mut rt, |s| status_of(s, "codex-pail").as_deref() == Some("stopped"));
+        assert!(rt.state.next_poll - clock(&mut rt) <= POLL_FRONT, "coming to the front refreshes at once, then often");
+    }
+
+    #[test]
+    fn a_slow_listing_isnt_asked_for_again_until_it_answers() {
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        static HOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        static GO: Mutex<()> = Mutex::new(());
+        fn slow(_: &Path) -> Result<Vec<Sandbox>, String> {
+            CALLS.fetch_add(1, Ordering::SeqCst);
+            if HOLD.load(Ordering::SeqCst) { drop(GO.lock()) }
+            Ok(samples())
+        }
+        let mut rt = launch_with((900.0, 600.0), Backend { check: sample_ready, list: slow, create: create_ok });
+        wait_until(&mut rt, loaded);
+
+        let go = GO.lock().unwrap();
+        HOLD.store(true, Ordering::SeqCst);
+        let (before, now) = (CALLS.load(Ordering::SeqCst), clock(&mut rt));
+        step_to(&mut rt, now + 4.0 * POLL_FRONT);
+        assert_eq!(CALLS.load(Ordering::SeqCst), before + 1, "one listing out at a time");
+        drop(go);
+        wait_until(&mut rt, |s| !s.listing);
+        assert!(loaded(&rt.state));
+    }
+
+    #[test]
+    fn a_failed_refresh_keeps_the_list_and_says_so() {
+        static FAIL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        fn flaky(_: &Path) -> Result<Vec<Sandbox>, String> {
+            if FAIL.load(Ordering::SeqCst) { Err("error: sandboxd is not running".into()) } else { Ok(samples()) }
+        }
+        let mut rt = launch_with((900.0, 600.0), Backend { check: sample_ready, list: flaky, create: create_ok });
+        wait_until(&mut rt, loaded);
+        click(&mut rt, &samples()[2].name);
+
+        FAIL.store(true, Ordering::SeqCst);
+        refresh_and_wait(&mut rt, |s| s.refresh_failed.is_some());
+        assert_eq!(rt.state.inventory.sandboxes().len(), samples().len(), "the list stays up");
+        assert_shows(&rt, &samples()[2]);
+        assert_eq!(text_of(&rt, "refresh-failed").as_deref(), Some("Couldn't refresh"));
+
+        FAIL.store(false, Ordering::SeqCst);
+        refresh_and_wait(&mut rt, |s| s.refresh_failed.is_none());
+        assert!(rt.find("refresh-failed").is_none());
+        assert_shows(&rt, &samples()[2]);
     }
 
     #[test]
