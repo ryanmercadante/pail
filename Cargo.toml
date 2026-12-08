@@ -6,7 +6,8 @@ publish = false
 
 [dependencies]
 # Rune is pre-release: pin a dev rev, and keep every patch below on the same rev.
-rune = { git = "https://github.com/anomalyco/rune", rev = "ed22520387e61be26f0c631ce08f2087a2ea3e75" }
+# `native-file-dialog`: the macOS folder picker (NSOpenPanel) for New Sandbox.
+rune = { git = "https://github.com/anomalyco/rune", rev = "ed22520387e61be26f0c631ce08f2087a2ea3e75", features = ["native-file-dialog"] }
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "ed22520387e61be26f0c631ce08f2087a2ea3e75" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

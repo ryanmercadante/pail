@@ -1,12 +1,14 @@
-//! Pail, step 7: finds Docker's `sbx` CLI in the background, then lists your sandboxes with
+//! Pail, step 8: finds Docker's `sbx` CLI in the background, then lists your sandboxes with
 //! `sbx ls` in a resizable sidebar, again whenever the window comes to the front or on ⌘R.
 //! Selecting one shows its details in the floating card beside it. Until there's a sandbox to
-//! show, the card says why: no CLI, still loading, none yet, or a failed command.
+//! show, the card says why: no CLI, still loading, none yet, or a failed command. New Sandbox
+//! (⌘N) opens a form for the sandbox to create: its name, its folder and its agent.
 
 #![forbid(unsafe_code)]
 
 mod detail;
 mod inventory;
+mod new_sandbox;
 mod notice;
 mod sandbox;
 mod sbx;
@@ -16,11 +18,12 @@ mod status;
 use std::path::Path;
 
 use rune::machine::{Attempt, Seq};
-use rune::{AppHandle, AppSpec, Chrome, Cx, El, Key, KeyEvent, MenuItem, Mods, Tx, text};
-use rune_kit::Kit;
+use rune::{AppHandle, AppSpec, Chrome, Cx, El, FileDialogOptions, Icon, Key, KeyEvent, MenuItem, Mods, Tx, row, text};
 use rune_kit::shell::{PaneState, Sidebar, SidebarRow, SplitView};
+use rune_kit::{IconButton, IconButtonVariant, Kit};
 
 use inventory::Inventory;
+use new_sandbox::Draft;
 use sandbox::Sandbox;
 use sbx::Cli;
 
@@ -34,6 +37,13 @@ const INSET: f32 = 8.0;
 /// Rune's shell doesn't squeeze the sidebar for a narrow window, so the window itself can't get
 /// narrower than the widest sidebar plus the narrowest card.
 const MIN_WINDOW: (f32, f32) = (SIDEBAR_MAX + DETAIL_MIN + INSET, 400.0);
+
+/// New Sandbox's icon: a pencil over an open square, as compose buttons draw it.
+static NEW_ICON: Icon = Icon {
+    name: "pail-new",
+    view: 16.0,
+    body: r#"<path d="M7.5 2.5H4A1.5 1.5 0 0 0 2.5 4v8A1.5 1.5 0 0 0 4 13.5h8a1.5 1.5 0 0 0 1.5-1.5V8.5" stroke="currentColor" stroke-linecap="round"/><path d="M11.9 2.1a1.3 1.3 0 0 1 1.9 1.9L8.4 9.4 6 10l.6-2.4z" stroke="currentColor" stroke-linejoin="round"/>"#,
+};
 
 /// The blocking `sbx` calls, run off the UI thread: the real ones, or stand-ins in tests.
 #[derive(Clone, Copy)]
@@ -55,6 +65,8 @@ struct State {
     /// older `sbx ls` can't overwrite a newer one.
     checks: Seq,
     listings: Seq,
+    /// The New Sandbox form, shown in the card while it has a folder.
+    draft: Draft,
     backend: Backend,
     /// Brings background answers back to the UI thread.
     handle: AppHandle<State>,
@@ -133,6 +145,28 @@ fn listed(s: &mut State, (attempt, answer): (Attempt, Result<Vec<Sandbox>, Strin
     };
 }
 
+/// New Sandbox: opens the form, with the name field focused.
+fn new_sandbox(s: &mut State, tx: &mut Tx) {
+    if !matches!(s.cli, Cli::Ready { .. }) { return }
+    s.draft.open();
+    tx.focus("new-name", false);
+}
+
+/// The native folder picker, starting beside the folder already chosen, if any. Cancelling it
+/// leaves the form as it was.
+fn choose_folder(s: &mut State, tx: &mut Tx) {
+    let options = FileDialogOptions {
+        title: "Choose a Folder for the New Sandbox".into(),
+        directory: s.draft.folder.as_deref().and_then(Path::parent).map(Path::to_path_buf),
+        ..FileDialogOptions::new()
+    };
+    tx.open_folder(options, |s: &mut State, answer, _| match answer {
+        Ok(Some(folder)) => s.draft.choose(folder),
+        Ok(None) => {}
+        Err(e) => eprintln!("pail: the folder picker failed: {}", e.0),
+    });
+}
+
 /// Moves the selection `by` rows, stopping at the ends, or selects the first row when none is,
 /// and scrolls it into view. False when there are no rows to move through.
 fn step_selection(s: &mut State, by: isize, tx: &mut Tx) -> bool {
@@ -152,7 +186,14 @@ fn step_selection(s: &mut State, by: isize, tx: &mut Tx) -> bool {
 /// While the list has focus it moves the selection itself; this covers the arrows before
 /// anything has focus, such as right after launch.
 fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if tx.focused().is_some() || ev.mods != Mods::default() { return false }
+    if ev.mods != Mods::default() { return false }
+    // Esc closes the form, also from its name field.
+    if s.draft.is_open() {
+        if ev.key == Key::Escape { s.draft.close() }
+        return ev.key == Key::Escape;
+    }
+
+    if tx.focused().is_some() { return false }
     match ev.key {
         Key::Up => step_selection(s, -1, tx),
         Key::Down => step_selection(s, 1, tx),
@@ -168,12 +209,22 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         let row = SidebarRow::new(name.clone())
             .trailing(status::badge(&sb.status, &k))
             .selected(s.selected.as_deref() == Some(name.as_str()))
-            .on_select(move |s: &mut State, _: &mut Tx| s.selected = Some(select.clone()));
+            .on_select(move |s: &mut State, _: &mut Tx| {
+                s.selected = Some(select.clone());
+                s.draft.close();
+            });
         list.child(row.build(&k).key(name))
     });
+    let mut layer = Vec::new();
     let card = match &s.cli {
         Cli::Ready { version, .. } => {
-            sidebar = sidebar.footer(text(format!("sbx {version}")).key("cli-version").font(k.ty.small).color(k.c.text_faint));
+            sidebar = sidebar
+                .header(row().w_full().pl(8.0).center_y()
+                    .child(text("Sandboxes").font(k.ty.small_medium).color(k.c.text_faint).grow(1.0))
+                    .child(IconButton::new(&NEW_ICON).variant(IconButtonVariant::Ghost).label("New Sandbox").help("New Sandbox (⌘N)")
+                        .on_press_tx(new_sandbox).build(&k).key("new-sandbox-button")))
+                .footer(text(format!("sbx {version}")).key("cli-version").font(k.ty.small).color(k.c.text_faint));
+            new_sandbox::dialog(&s.draft, rows(s), &k, &mut layer, |s: &mut State| &mut s.draft, choose_folder, |s: &mut State| s.draft.close());
             match rows(s) {
                 [] => inventory::view(&s.inventory, &k, |s: &mut State, _: &mut Tx| start_list(s)),
                 rows => detail::view(s.selected.as_deref().and_then(|name| rows.iter().find(|r| r.name == name)), &k),
@@ -181,12 +232,13 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         }
         cli => setup::view(cli, &k, |s: &mut State, _: &mut Tx| start_check(s)),
     };
-    SplitView::new(card)
+    let window = SplitView::new(card)
         .sidebar(&s.sidebar, |s: &mut State| &mut s.sidebar, sidebar.build(&k))
         .titlebar_inset(cx.titlebar_inset())
         .frame_inset(INSET)
         .toolbar_in_panel()
-        .build(&k)
+        .build(&k);
+    rune_kit::root(window, layer)
 }
 
 /// The whole app, shared by `main` and the headless tests so both run the same spec.
@@ -205,6 +257,9 @@ fn app_with(backend: Backend) -> rune::App<State> {
             ("no-selection", |s| { sample_scene(s, None); s.selected = None }),
             ("no-workspace", |s| sample_scene(s, Some("shell-scratch"))),
             ("two-workspaces", |s| sample_scene(s, Some("claude-api-server"))),
+            ("new-sandbox", |s| { sample_scene(s, None); s.draft.open() }),
+            ("new-sandbox-filled", |s| { sample_scene(s, None); s.draft.open(); s.draft.choose("/Users/dev/code/My Website".into()) }),
+            ("new-sandbox-taken", |s| { sample_scene(s, None); s.draft.open(); s.draft.choose("/Users/dev/code/pail".into()) }),
             ("cli-missing", |s| s.cli = Cli::Missing),
             ("cli-failed", |s| s.cli = Cli::Failed { message: "error: sandboxd is not running\nRun `sbx daemon start` and try again.".into() }),
             ("list-loading", |s| s.cli = sample_ready()),
@@ -225,12 +280,15 @@ fn app_with(backend: Backend) -> rune::App<State> {
         inventory: Inventory::Loading,
         checks: Seq::default(),
         listings: Seq::default(),
+        draft: Draft::default(),
         backend,
         handle,
     })
     // The first check starts once the window is up, so launch never waits on it.
     .on_ready(move |_| ready.update(|s, _| start_check(s)))
     .on_focus(|s, focused, _| if focused { refresh(s) })
+    .menu_item(MenuItem::new("New Sandbox…", new_sandbox).id("new-sandbox").menu("File")
+        .key_equivalent("cmd+n".parse().expect("a valid shortcut")))
     .menu_item(MenuItem::new("Refresh", |s, _| refresh(s)).id("refresh").menu("View")
         .key_equivalent("cmd+r".parse().expect("a valid shortcut")))
 }
@@ -755,5 +813,130 @@ mod tests {
         focus_window(&mut rt);
         wait_until(&mut rt, loaded);
         assert_shows(&rt, &samples()[0]);
+    }
+
+    /// Clicks New Sandbox: the form opens on its own, with no folder picker yet.
+    fn open_new_sandbox(rt: &mut Runtime<State>) {
+        click(rt, "new-sandbox-button");
+        assert!(rt.state.draft.is_open(), "the form opens straight away");
+        assert!(rt.file_dialog().is_none(), "no folder picker until Choose…");
+    }
+
+    /// Clicks Choose… and answers the folder picker with `folder`, or cancels it.
+    fn choose_in(rt: &mut Runtime<State>, folder: Option<&str>) {
+        click(rt, "new-choose");
+        let (kind, _) = rt.file_dialog().expect("the folder picker is open");
+        assert_eq!(kind, rune::FileDialogKind::Folder);
+        rt.resolve_file_dialog(folder.map(PathBuf::from)).unwrap();
+        settle(rt);
+    }
+
+    #[test]
+    fn new_sandbox_opens_an_empty_form_with_the_name_focused() {
+        let mut rt = runtime((900.0, 600.0));
+        open_new_sandbox(&mut rt);
+        assert!(rt.elements().iter().any(|e| e.path.contains("new-sandbox-dialog")), "the form opens as a dialog");
+        assert_eq!(text_of(&rt, "new-folder/value").as_deref(), Some("No folder chosen"));
+        assert_eq!(text_of(&rt, "new-agent/value").as_deref(), Some("Codex"));
+        assert!(rt.find("new-command").is_none(), "no command until there's a name and a folder");
+        assert!(!rt.elements().iter().any(|e| e.text.as_deref() == Some("Enter a name.")), "an empty name isn't an error yet");
+
+        rt.paste("my-box");
+        settle(&mut rt);
+        assert_eq!(rt.state.draft.name.text, "my-box", "typing goes straight to the name");
+        assert_shows(&rt, &samples()[0]);
+    }
+
+    #[test]
+    fn cancelling_the_folder_picker_leaves_the_form_as_it_was() {
+        let mut rt = runtime((900.0, 600.0));
+        open_new_sandbox(&mut rt);
+        rt.paste("my-box");
+        settle(&mut rt);
+        choose_in(&mut rt, None);
+        assert!(rt.state.draft.is_open());
+        assert_eq!(rt.state.draft.name.text, "my-box");
+        assert_eq!(text_of(&rt, "new-folder/value").as_deref(), Some("No folder chosen"));
+        assert!(rt.file_dialog().is_none());
+    }
+
+    #[test]
+    fn a_folder_with_spaces_fills_in_the_form() {
+        let mut rt = runtime((900.0, 600.0));
+        open_new_sandbox(&mut rt);
+        choose_in(&mut rt, Some("/Users/dev/code/My Website"));
+        assert_eq!(text_of(&rt, "new-folder/value").as_deref(), Some("/Users/dev/code/My Website"), "the full path");
+        assert_eq!(rt.state.draft.name.text, "codex-my-website", "an empty name takes the suggestion");
+        assert_eq!(text_of(&rt, "new-command/value").as_deref(), Some("sbx create --name codex-my-website codex '/Users/dev/code/My Website'"));
+        assert_shows(&rt, &samples()[0]);
+    }
+
+    #[test]
+    fn a_name_typed_first_is_kept_when_a_folder_is_chosen() {
+        let mut rt = runtime((900.0, 600.0));
+        open_new_sandbox(&mut rt);
+        rt.paste("my-box");
+        settle(&mut rt);
+        choose_in(&mut rt, Some("/Users/dev/code/site"));
+        assert_eq!(rt.state.draft.name.text, "my-box");
+        assert_eq!(text_of(&rt, "new-command/value").as_deref(), Some("sbx create --name my-box codex /Users/dev/code/site"));
+    }
+
+    #[test]
+    fn the_name_is_checked() {
+        let mut rt = runtime((900.0, 600.0));
+        open_new_sandbox(&mut rt);
+        choose_in(&mut rt, Some("/Users/dev/code/site"));
+        rt.update(|s, _| s.draft.name = rune::TextEdit::new("codex-pail"));
+        settle(&mut rt);
+        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("A sandbox named codex-pail already exists.")));
+        assert_eq!(text_of(&rt, "new-command/value").as_deref(), Some("sbx create --name codex-pail codex /Users/dev/code/site"));
+    }
+
+    #[test]
+    fn choose_picks_another_folder_starting_beside_the_first() {
+        let mut rt = runtime((900.0, 600.0));
+        open_new_sandbox(&mut rt);
+        choose_in(&mut rt, Some("/Users/dev/code/one"));
+        click(&mut rt, "new-choose");
+        let (_, options) = rt.file_dialog().expect("the folder picker is open again");
+        assert_eq!(options.directory.as_deref(), Some(Path::new("/Users/dev/code")));
+        rt.resolve_file_dialog(Some("/Users/dev/code/two".into())).unwrap();
+        settle(&mut rt);
+        assert_eq!(text_of(&rt, "new-folder/value").as_deref(), Some("/Users/dev/code/two"));
+        assert_eq!(rt.state.draft.name.text, "codex-two", "an untouched suggestion follows the folder");
+    }
+
+    #[test]
+    fn cancel_esc_or_a_click_outside_closes_the_form_and_runs_nothing() {
+        let mut rt = runtime((900.0, 600.0));
+        open_new_sandbox(&mut rt);
+        click(&mut rt, "new-cancel");
+        assert!(!rt.state.draft.is_open());
+        assert_shows(&rt, &samples()[0]);
+
+        open_new_sandbox(&mut rt);
+        choose_in(&mut rt, Some("/Users/dev/code/site"));
+        click(&mut rt, "new-name");
+        press(&mut rt, Key::Escape);
+        assert!(!rt.state.draft.is_open(), "Esc closes it, even from the name field");
+        assert_shows(&rt, &samples()[0]);
+
+        open_new_sandbox(&mut rt);
+        assert_eq!(rt.state.draft.name.text, "", "a reopened form starts empty");
+        click(&mut rt, &samples()[2].name);
+        assert!(!rt.state.draft.is_open(), "a click outside the dialog closes it");
+        assert_shows(&rt, &samples()[0]);
+        assert_eq!(rt.state.inventory.sandboxes().len(), samples().len(), "nothing was created");
+    }
+
+    #[test]
+    fn new_sandbox_waits_for_the_cli() {
+        let mut rt = launch((900.0, 600.0), || Cli::Missing);
+        wait_for(&mut rt, |cli| *cli == Cli::Missing);
+        assert!(rt.find("new-sandbox-button").is_none());
+        rt.update(new_sandbox);
+        settle(&mut rt);
+        assert!(!rt.state.draft.is_open(), "⌘N does nothing without the CLI");
     }
 }
