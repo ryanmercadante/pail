@@ -1,5 +1,5 @@
 //! The detail card's contents: the selected sandbox's name, status, workspaces and agent, and
-//! the button that opens its agent in Terminal or Rex.
+//! the buttons that open its agent in Terminal or Rex and stop it.
 
 use rune::{El, TextStyle, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, Kit};
@@ -17,7 +17,14 @@ pub struct Open<S> {
     pub press: fn(&mut S, &mut Tx),
 }
 
-pub fn view<S: 'static>(sandbox: Option<&Sandbox>, k: &Kit, open: Open<S>) -> El {
+/// Stop for the card's sandbox: whether it's stopping, why it last failed, and what it does.
+pub struct Stop<S> {
+    pub stopping: bool,
+    pub error: Option<String>,
+    pub press: fn(&mut S, &mut Tx),
+}
+
+pub fn view<S: 'static>(sandbox: Option<&Sandbox>, k: &Kit, open: Open<S>, stop: Stop<S>) -> El {
     let Some(s) = sandbox else {
         return row().w_full().h_full().center()
             .child(text("No sandbox selected").key("detail-empty").font(k.ty.ui).color(k.c.text_faint));
@@ -35,16 +42,33 @@ pub fn view<S: 'static>(sandbox: Option<&Sandbox>, k: &Kit, open: Open<S>) -> El
     };
     let button = if open.opening {
         Button::new("Opening…").variant(ButtonVariant::Loading)
+    } else if stop.stopping {
+        Button::new(format!("Open in {}", open.app)).disabled(true)
     } else {
         Button::new(format!("Open in {}", open.app)).help(format!("Runs sbx run --name {} in {} (⌘O)", s.name, open.app)).on_press_tx(open.press)
+    };
+    // Only a running sandbox has anything to stop.
+    let stop_button = if stop.stopping {
+        Some(Button::new("Stopping…").variant(ButtonVariant::Loading))
+    } else if s.status == "running" {
+        Some(Button::new("Stop").help(format!("Runs sbx stop {}, which ends its open sessions. Open starts it again.", s.name)).on_press_tx(stop.press))
+    } else {
+        None
     };
     col().key("detail-sandbox").w_full().padding(24.0).gap(16.0)
         .child(row().w_full().gap(16.0)
             .child(col().gap(6.0).grow(1.0)
                 .child(text(s.name.clone()).key("detail-name").font(title).color(k.c.text_base).wrap())
-                .child(row().child(status::badge(&s.status, k))))
-            .child(button.build(k).key("detail-open")))
-        .children(open.error.map(|message| text(message).key("detail-open-error").font(k.ty.small).color(k.c.danger.fg).selectable(true).wrap()))
+                .child(row().child(status::badge(if stop.stopping { "stopping" } else { &s.status }, k))))
+            .child(row().gap(8.0)
+                .children(stop_button.map(|b| b.build(k).key("detail-stop")))
+                .child(button.build(k).key("detail-open"))))
+        .children(open.error.map(|message| error(k, "detail-open-error", message)))
+        .children(stop.error.map(|message| error(k, "detail-stop-error", message)))
         .child(workspaces)
         .child(field("detail-agent", "Agent", &s.agent, k.c.text_base))
+}
+
+fn error(k: &Kit, key: &str, message: String) -> El {
+    text(message).key(key).font(k.ty.small).color(k.c.danger.fg).selectable(true).wrap()
 }

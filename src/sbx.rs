@@ -26,6 +26,10 @@ const TIMEOUT: Duration = Duration::from_secs(15);
 /// once it was cached. This leaves room for a slow network.
 const CREATE_TIMEOUT: Duration = Duration::from_secs(600);
 
+/// Stopping a sandbox took under a second here, its open sessions included. This leaves room for
+/// a busy machine.
+const STOP_TIMEOUT: Duration = Duration::from_secs(60);
+
 /// Homebrew's bin folders on Apple silicon and Intel. An app launched from Finder gets launchd's
 /// `PATH` (`/usr/bin:/bin:/usr/sbin:/sbin`), which has neither.
 const HOMEBREW_BINS: &[&str] = &["/opt/homebrew/bin", "/usr/local/bin"];
@@ -113,6 +117,21 @@ pub fn create(sbx: &Path, name: &str, agent: &str, folder: &Path) -> Result<(), 
 fn create_with(sbx: &Path, name: &str, agent: &str, folder: &Path, timeout: Duration) -> Result<(), String> {
     let args: [&OsStr; 6] = ["create".as_ref(), "--no-progress".as_ref(), "--name".as_ref(), name.as_ref(), agent.as_ref(), folder.as_ref()];
     match run(sbx, &args, timeout) {
+        Ok(out) if out.status.success() => Ok(()),
+        Ok(out) => Err(from_the_error(failure(&out))),
+        Err(e) => Err(not_run(sbx, e)),
+    }
+}
+
+/// Stops the sandbox named `name`, ending any session open in it; `sbx run` starts it again. A
+/// sandbox that's already stopped stops again without complaint.
+pub fn stop(sbx: &Path, name: &str) -> Result<(), String> {
+    stop_with(sbx, name, STOP_TIMEOUT)
+}
+
+fn stop_with(sbx: &Path, name: &str, timeout: Duration) -> Result<(), String> {
+    // `--` so a name can't be read as a flag.
+    match run(sbx, &["stop", "--", name], timeout) {
         Ok(out) if out.status.success() => Ok(()),
         Ok(out) => Err(from_the_error(failure(&out))),
         Err(e) => Err(not_run(sbx, e)),
@@ -459,5 +478,19 @@ mod tests {
         let slow = d.file("slow", "sbx", "#!/bin/sh\nsleep 5\n", 0o755);
         assert_eq!(create_with(&slow, "pail", "codex", Path::new("/tmp"), Duration::from_millis(200)),
             Err("sbx create didn't finish within 0.2 seconds.".into()));
+    }
+
+    #[test]
+    fn stops_through_the_cli_by_name() {
+        let d = Dir::new("stop");
+        let script = "#!/bin/sh\n[ $# -eq 4 ] && [ \"$1 $2 $3 $4\" = '--no-input stop -- codex-pail' ] || exit 3\necho 'Stopped sandbox codex-pail'\n";
+        let sbx = d.file("bin dir", "sbx", script, 0o755);
+        assert_eq!(stop_with(&sbx, "codex-pail", TIMEOUT), Ok(()));
+        assert_eq!(stop_with(&sbx, "other", TIMEOUT), Err("sbx exit status: 3".into()));
+        // What sbx v0.55.0 printed for a name that's gone.
+        let gone = d.file("gone", "sbx", "#!/bin/sh\necho \"error: sandbox 'codex-pail' not found\" >&2\necho '  try: sbx ls' >&2\nexit 1\n", 0o755);
+        assert_eq!(stop_with(&gone, "codex-pail", TIMEOUT), Err("error: sandbox 'codex-pail' not found\n  try: sbx ls".into()));
+        let slow = d.file("slow", "sbx", "#!/bin/sh\nsleep 5\n", 0o755);
+        assert_eq!(stop_with(&slow, "codex-pail", Duration::from_millis(200)), Err("sbx stop didn't finish within 0.2 seconds.".into()));
     }
 }

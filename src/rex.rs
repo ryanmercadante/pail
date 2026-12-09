@@ -1,12 +1,12 @@
 //! Running a [`Job`] in Rex, through the `rex` command-line tool inside Rex.app. Each job title
 //! (a sandbox's name, for its agent) gets a Rex session named after it: the first run creates it,
-//! and later ones add a tab to it. Rex shows the session straight away when its Remote Control setting allows Pail to ask;
+//! and later ones add a tab to it. Stopping the sandbox closes its tabs, and then its session. Rex shows the session straight away when its Remote Control setting allows Pail to ask;
 //! otherwise it's in Rex's sidebar. Everything here blocks, so the app calls it from a background
 //! task.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 
@@ -17,6 +17,10 @@ use crate::session::Job;
 
 /// How long each `rex` call gets. Rex's own limit for a request is 10 seconds.
 const TIMEOUT: Duration = Duration::from_secs(15);
+
+/// How long a stopped sandbox's tabs get to close, as its agents exit, before Pail leaves its
+/// session be.
+const CLOSING: Duration = Duration::from_secs(3);
 
 /// Where Rex keeps its command-line tool inside the app.
 const CLI_IN_APP: &str = "Contents/Helpers/Rex Server.rex/Contents/MacOS/rex";
@@ -80,6 +84,31 @@ fn open_with(rex: &Path, job: &Job, timeout: Duration) -> Result<(), String> {
     // doesn't, the session waits in Rex's sidebar, so a refusal isn't an error.
     let _ = select(rex, &session, timeout);
     Ok(())
+}
+
+/// Ends the session named `name` once it has no tabs left, as happens when its sandbox stops and
+/// the agents in it exit. A session still showing something, such as a shell opened beside the
+/// agent, stays, and so does one whose tabs don't close within [`CLOSING`].
+pub fn close_if_empty(rex: &Path, name: &str) -> Result<(), String> {
+    close_with(rex, name, TIMEOUT, CLOSING)
+}
+
+fn close_with(rex: &Path, name: &str, timeout: Duration, closing: Duration) -> Result<(), String> {
+    let Some(session) = sessions(rex, timeout)?.into_iter().find(|s| s.label == name) else { return Ok(()) };
+    let until = Instant::now() + closing;
+    while tabs(rex, &session.session_id, timeout)? > 0 {
+        if Instant::now() >= until { return Ok(()) }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    call(rex, &["kill", &session.session_id], timeout).map(drop)
+}
+
+/// How many tabs (Rex's windows) `session` has.
+fn tabs(rex: &Path, session: &str, timeout: Duration) -> Result<usize, String> {
+    #[derive(Deserialize)]
+    struct Windows { windows: Vec<serde_json::Value> }
+    let out = call(rex, &["window", "ls", "--session", session, "--json"], timeout)?;
+    serde_json::from_slice::<Windows>(&out).map(|w| w.windows.len()).map_err(|e| not_understood("rex window ls --json", &out, e))
 }
 
 /// `cwd` while it's a folder, otherwise the home folder.
@@ -156,13 +185,20 @@ echo >> '{log}'
 case "$1" in
   ls) cat '{sessions}' ;;
   new) echo '{{"session_id":"session:new"}}' ;;
-  window) echo '{{"window_id":"window:1","block_ids":["block:1"]}}' ;;
+  window)
+    if [ "$2" = ls ]; then
+      # One tab while tabs-left counts down, then none.
+      n=$(cat '{tabs}' 2>/dev/null || echo 0)
+      if [ "$n" -gt 0 ]; then echo $((n - 1)) > '{tabs}'; echo '{{"windows":[{{"window_id":"window:1"}}]}}'; else echo '{{"windows":[]}}'; fi
+    else echo '{{"window_id":"window:1","block_ids":["block:1"]}}'; fi ;;
+  kill) ;;
   client) echo '{{"clients":[{{"client_id":"client:cli","info":{{"kind":"cli"}}}},{{"client_id":"client:old"}},{{"client_id":"client:app","info":{{"kind":"app"}}}}]}}' ;;
   --client) {select} ;;
 esac
 "#,
                 log = dir.join("calls.log").display(),
                 sessions = dir.join("sessions.json").display(),
+                tabs = dir.join("tabs-left").display(),
                 select = if select_fails { "echo 'Remote Control is off.' >&2; exit 1" } else { "exit 0" });
             let cli = dir.join("rex");
             std::fs::write(&cli, script).unwrap();
@@ -171,6 +207,9 @@ esac
         }
 
         fn cli(&self) -> PathBuf { self.dir.join("rex") }
+
+        /// `window ls` lists a tab for the next `n` calls, then none.
+        fn tabs_for(&self, n: usize) { std::fs::write(self.dir.join("tabs-left"), n.to_string()).unwrap() }
 
         fn calls(&self) -> Vec<String> {
             std::fs::read_to_string(self.dir.join("calls.log")).unwrap_or_default().lines().map(str::to_owned).collect()
@@ -248,6 +287,32 @@ esac
         let message = agent_with(&cli, Path::new("/opt/sbx"), &sandbox("x1", &dir), TIMEOUT).unwrap_err();
         assert!(message.starts_with("`rex ls --json` printed something Pail doesn't understand"), "{message}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    const MINE: &str = r#"{"sessions":[{"session_id":"session:other","label":"shy-forest"},{"session_id":"session:mine","label":"codex-pail"}]}"#;
+
+    #[test]
+    fn a_stopped_sandboxs_session_closes_once_its_tabs_have() {
+        let fake = Fake::new("close", MINE, false);
+        fake.tabs_for(2);
+        assert_eq!(close_with(&fake.cli(), "codex-pail", TIMEOUT, Duration::from_secs(5)), Ok(()));
+        let ls = "window|ls|--session|session:mine|--json|";
+        assert_eq!(fake.calls(), ["ls|--json|", ls, ls, ls, "kill|session:mine|"], "waits for its tabs to close");
+    }
+
+    #[test]
+    fn a_session_with_a_tab_still_open_stays() {
+        let fake = Fake::new("keep-tab", MINE, false);
+        fake.tabs_for(1000);
+        assert_eq!(close_with(&fake.cli(), "codex-pail", TIMEOUT, Duration::from_millis(300)), Ok(()));
+        assert!(!fake.calls().iter().any(|c| c.starts_with("kill")), "{:?}", fake.calls());
+    }
+
+    #[test]
+    fn no_session_for_the_sandbox_leaves_rex_alone() {
+        let fake = Fake::new("no-session", NO_SESSIONS, false);
+        assert_eq!(close_with(&fake.cli(), "codex-pail", TIMEOUT, Duration::from_secs(1)), Ok(()));
+        assert_eq!(fake.calls(), ["ls|--json|"]);
     }
 
     #[test]

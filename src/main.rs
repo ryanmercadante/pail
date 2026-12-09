@@ -21,6 +21,7 @@ mod setup;
 mod shell;
 mod status;
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use rune::machine::{Attempt, Seq};
@@ -82,6 +83,8 @@ struct Backend {
     list: fn(&Path) -> Result<Vec<Sandbox>, String>,
     /// The CLI, the new sandbox's name, its agent and its folder.
     create: fn(&Path, &str, &str, &Path) -> Result<(), String>,
+    /// `sbx stop`.
+    stop: fn(&Path, &str) -> Result<(), String>,
     /// How the OpenAI account every sandbox uses is stored, if it is.
     openai: fn(&Path) -> Result<Option<String>, String>,
     /// Saves an OpenAI API key for every sandbox.
@@ -90,6 +93,8 @@ struct Backend {
     remove_account: fn(&Path) -> Result<(), String>,
     /// Rex, when it's installed.
     find_rex: fn() -> Option<Rex>,
+    /// Closes a stopped sandbox's Rex session once its tabs have closed.
+    close_rex_session: fn(&Path, &str) -> Result<(), String>,
     /// Where settings are kept.
     prefs: fn() -> Prefs,
 }
@@ -98,10 +103,12 @@ const SBX: Backend = Backend {
     check: sbx::check,
     list: sbx::list,
     create: sbx::create,
+    stop: sbx::stop,
     openai: sbx::openai_account,
     save_key: sbx::save_openai_key,
     remove_account: sbx::remove_openai_account,
     find_rex: rex::find,
+    close_rex_session: rex::close_if_empty,
     prefs: || Prefs::open(settings::PREFS_ID),
 };
 
@@ -128,6 +135,10 @@ struct State {
     opening_until: Option<f64>,
     /// The sandbox the last Open in Terminal failed for, and why.
     open_failed: Option<(String, String)>,
+    /// Sandboxes `sbx stop` is stopping.
+    stopping: BTreeSet<String>,
+    /// The sandbox whose last stop failed, and why.
+    stop_failed: Option<(String, String)>,
     /// Where Open in Terminal writes its scripts.
     scripts: PathBuf,
     /// Pail's saved settings.
@@ -336,10 +347,16 @@ fn open_in(s: &State) -> OpenIn {
     if s.rex.is_some() { s.open_in } else { OpenIn::Terminal }
 }
 
-/// Open: opens the selected sandbox's agent in Terminal or Rex.
+/// The selected sandbox, while it's listed.
+fn selected(s: &State) -> Option<&Sandbox> {
+    s.selected.as_deref().and_then(|name| rows(s).iter().find(|r| r.name == name))
+}
+
+/// Open: opens the selected sandbox's agent in Terminal or Rex. Not while it's stopping.
 fn open_session(s: &mut State, tx: &mut Tx) {
     let Cli::Ready { path, .. } = &s.cli else { return };
-    let Some(sandbox) = s.selected.as_deref().and_then(|name| rows(s).iter().find(|r| r.name == name)) else { return };
+    let Some(sandbox) = selected(s) else { return };
+    if s.stopping.contains(&sandbox.name) { return }
     let job = session::Job::agent(path, sandbox);
     launch(s, job, tx);
 }
@@ -375,6 +392,50 @@ fn opened(s: &mut State, (name, opened): (String, Result<PathBuf, String>), tx: 
         Ok(()) => s.next_poll = s.next_poll.min(tx.clock() + OPEN_REFRESH),
         Err(message) => s.open_failed = Some((name, message)),
     }
+}
+
+/// Stop: runs `sbx stop` for the selected sandbox, when it's running, then lists the sandboxes
+/// again so it shows as sbx sees it. Pressing again while it stops does nothing.
+fn stop_sandbox(s: &mut State, _: &mut Tx) {
+    let Cli::Ready { path, .. } = &s.cli else { return };
+    let Some(sandbox) = selected(s) else { return };
+    if sandbox.status != "running" || s.stopping.contains(&sandbox.name) { return }
+    let (stop, list, path, name) = (s.backend.stop, s.backend.list, path.clone(), sandbox.name.clone());
+    s.stopping.insert(name.clone());
+    s.stop_failed = None;
+    let work = {
+        let name = name.clone();
+        move || {
+            let stopped = stop(&path, &name);
+            (name, stopped, list(&path))
+        }
+    };
+    if let Err(message) = in_background(s, "sbx stop", work, stopped) {
+        s.stopping.remove(&name);
+        s.stop_failed = Some((name, message));
+    }
+}
+
+/// What a Stop came back with: the sandbox, whether `sbx stop` stopped it, and the listing after.
+type Stopped = (String, Result<(), String>, Result<Vec<Sandbox>, String>);
+
+/// Shows the listing taken after the stop, which is newer than any still out, and why the stop
+/// failed if it did. A stopped sandbox's Rex session closes once the agents' tabs in it have,
+/// whichever app Open now uses, since stopping ends them but Rex keeps the empty session.
+fn stopped(s: &mut State, (name, stopped, listing): Stopped, _: &mut Tx) {
+    s.stopping.remove(&name);
+    match stopped {
+        Ok(()) => if let Some(rex) = &s.rex {
+            let (close, cli, name) = (s.backend.close_rex_session, rex.cli.clone(), name.clone());
+            let closed = in_background(s, "rex kill", move || close(&cli, &name), |_, closed, _| {
+                if let Err(message) = closed { eprintln!("pail: couldn't close the stopped sandbox's Rex session: {message}") }
+            });
+            if let Err(message) = closed { eprintln!("pail: {message}") }
+        },
+        Err(message) => s.stop_failed = Some((name, message)),
+    }
+    let attempt = s.listings.next();
+    listed(s, (attempt, listing));
 }
 
 /// Settings… (⌘,), and the button in the sidebar's footer. Not over the New Sandbox form.
@@ -517,8 +578,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let mut sidebar = rows(s).iter().fold(Sidebar::new().label("Sandboxes"), |list, sb| {
         let name = sb.name.clone();
         let select = name.clone();
+        let shown = if s.stopping.contains(&name) { "stopping" } else { sb.status.as_str() };
         let row = SidebarRow::new(name.clone())
-            .trailing(status::badge(&sb.status, &k))
+            .trailing(status::badge(shown, &k))
             .selected(s.selected.as_deref() == Some(name.as_str()))
             .on_select(move |s: &mut State, _: &mut Tx| {
                 s.selected = Some(select.clone());
@@ -546,13 +608,13 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                 new_sandbox::Actions { access: |s: &mut State| &mut s.draft, choose: choose_folder, create });
             match rows(s) {
                 [] => inventory::view(&s.inventory, &k, |s: &mut State, _: &mut Tx| start_list(s)),
-                rows => detail::view(s.selected.as_deref().and_then(|name| rows.iter().find(|r| r.name == name)), &k,
-                    detail::Open {
-                        app: open_in(s).label(),
-                        opening: s.opening_until.is_some(),
-                        error: s.open_failed.as_ref().filter(|(name, _)| s.selected.as_ref() == Some(name)).map(|(_, why)| why.clone()),
-                        press: open_session,
-                    }),
+                rows => {
+                    let sandbox = s.selected.as_deref().and_then(|name| rows.iter().find(|r| r.name == name));
+                    let failed = |failed: &Option<(String, String)>| failed.as_ref().filter(|(name, _)| s.selected.as_ref() == Some(name)).map(|(_, why)| why.clone());
+                    detail::view(sandbox, &k,
+                        detail::Open { app: open_in(s).label(), opening: s.opening_until.is_some(), error: failed(&s.open_failed), press: open_session },
+                        detail::Stop { stopping: sandbox.is_some_and(|sb| s.stopping.contains(&sb.name)), error: failed(&s.stop_failed), press: stop_sandbox })
+                }
             }
         }
         cli => setup::view(cli, &k, |s: &mut State, _: &mut Tx| start_check(s)),
@@ -656,6 +718,8 @@ fn app_with(backend: Backend) -> rune::App<State> {
                 s.settings_page = Page::Accounts;
                 s.openai = Account::Stored("oauth".into());
             }),
+            ("stopping", |s| { sample_scene(s, None); s.stopping.insert(sandbox::samples()[0].name.clone()); }),
+            ("stop-failed", |s| { sample_scene(s, None); s.stop_failed = Some((sandbox::samples()[0].name.clone(), "error: sandboxd is not running\n  try: sbx daemon start".into())); }),
             ("new-sandbox-signed-out", |s| { sample_scene(s, None); s.openai = Account::Missing; s.draft.open(); s.draft.choose("/Users/dev/code/site".into()) }),
             ("cli-missing", |s| s.cli = Cli::Missing),
             ("cli-failed", |s| s.cli = Cli::Failed { message: "error: sandboxd is not running\nRun `sbx daemon start` and try again.".into() }),
@@ -688,6 +752,8 @@ fn app_with(backend: Backend) -> rune::App<State> {
             refresh_failed: None,
             opening_until: None,
             open_failed: None,
+            stopping: BTreeSet::new(),
+            stop_failed: None,
             scripts: session::scripts_dir(),
             open_in: OpenIn::saved(&prefs, rex.is_some()),
             prefs,
@@ -714,6 +780,7 @@ fn app_with(backend: Backend) -> rune::App<State> {
         .key_equivalent("cmd+,".parse().expect("a valid shortcut")))
     .menu_item(MenuItem::new("Open Session", open_session).id("open-session").menu("File")
         .key_equivalent("cmd+o".parse().expect("a valid shortcut")))
+    .menu_item(MenuItem::new("Stop Sandbox", stop_sandbox).id("stop-sandbox").menu("File"))
     .menu_item(MenuItem::new("Refresh", |s, _| refresh(s)).id("refresh").menu("View")
         .key_equivalent("cmd+r".parse().expect("a valid shortcut")))
 }
@@ -758,10 +825,12 @@ mod tests {
             check: sample_ready,
             list: list_samples,
             create: create_ok,
+            stop: |_, _| Ok(()),
             openai: |_| Ok(None),
             save_key: |_, _| Ok(()),
             remove_account: |_| Ok(()),
             find_rex: || None,
+            close_rex_session: |_, _| Ok(()),
             prefs: Prefs::memory,
         }
     }
@@ -1735,6 +1804,153 @@ mod tests {
         rt.update(open_session);
         assert!(opened_paths(&mut rt).is_empty());
         assert!(!dir.exists(), "nothing written");
+    }
+
+    /// The samples, with `stopped` listed as stopped.
+    fn samples_with_stopped(stopped: &[String]) -> Vec<Sandbox> {
+        samples().into_iter()
+            .map(|sb| if stopped.contains(&sb.name) { Sandbox { status: "stopped".into(), ..sb } } else { sb })
+            .collect()
+    }
+
+    #[test]
+    fn stop_runs_sbx_then_shows_the_sandbox_stopped_and_open_starts_it_again() {
+        static STOPPED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        fn stop(_: &Path, name: &str) -> Result<(), String> {
+            STOPPED.lock().unwrap().push(name.into());
+            Ok(())
+        }
+        fn list(_: &Path) -> Result<Vec<Sandbox>, String> { Ok(samples_with_stopped(&STOPPED.lock().unwrap())) }
+        let mut rt = launch_with((900.0, 600.0), Backend { list, stop, ..offline() });
+        wait_until(&mut rt, loaded);
+        let dir = scripts_dir(&mut rt, "stop");
+        assert_eq!(text_of(&rt, "detail-stop/label").as_deref(), Some("Stop"));
+
+        click(&mut rt, "detail-stop");
+        wait_until(&mut rt, |s| s.stopping.is_empty());
+        assert_eq!(*STOPPED.lock().unwrap(), [LONG_NAME]);
+        assert_eq!(status_of(&rt.state, LONG_NAME).as_deref(), Some("stopped"), "listed again after stopping");
+        assert!(rt.find("detail-stop").is_none(), "nothing left to stop");
+        assert_eq!(text_of(&rt, "detail-open/label").as_deref(), Some("Open in Terminal"));
+
+        // Open starts it again: sbx run does that.
+        click(&mut rt, "detail-open");
+        let script = dir.join(format!("{LONG_NAME}.command"));
+        assert_eq!(opened_paths(&mut rt), std::slice::from_ref(&script));
+        assert!(std::fs::read_to_string(&script).unwrap().ends_with(&format!("exec /opt/homebrew/bin/sbx run --name {LONG_NAME}\n")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn while_stopping_stop_and_open_wait() {
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        static RELEASE: Mutex<bool> = Mutex::new(false);
+        fn stop(_: &Path, _: &str) -> Result<(), String> {
+            CALLS.fetch_add(1, Ordering::SeqCst);
+            while !*RELEASE.lock().unwrap() { std::thread::sleep(Duration::from_millis(2)) }
+            Ok(())
+        }
+        let mut rt = launch_with((900.0, 600.0), Backend { stop, ..offline() });
+        wait_until(&mut rt, loaded);
+        let dir = scripts_dir(&mut rt, "stop-twice");
+
+        // Two presses a frame apart, then the menu.
+        let (x, y) = rt.find("detail-stop").unwrap();
+        for _ in 0..2 {
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(1.0 / 60.0);
+        }
+        rt.update(stop_sandbox);
+        settle(&mut rt);
+        assert_eq!(CALLS.load(Ordering::SeqCst), 1, "stopped once");
+        assert_eq!(text_of(&rt, "detail-stop/label").as_deref(), Some("Stopping…"));
+        assert_eq!(text_of(&rt, "detail-sandbox/sandbox-status").as_deref(), Some("Stopping"));
+        assert_eq!(text_of(&rt, &format!("{LONG_NAME}/sandbox-status")).as_deref(), Some("Stopping"), "the sidebar says so too");
+
+        // Open is greyed out, and ⌘O waits too.
+        click(&mut rt, "detail-open");
+        rt.update(open_session);
+        assert!(opened_paths(&mut rt).is_empty(), "not opened while stopping");
+
+        *RELEASE.lock().unwrap() = true;
+        wait_until(&mut rt, |s| s.stopping.is_empty());
+        click(&mut rt, "detail-open");
+        assert_eq!(opened_paths(&mut rt).len(), 1, "opens once stopped");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stopping_closes_the_sandboxs_rex_session_but_a_failed_stop_doesnt() {
+        static CLOSED: Mutex<Vec<(PathBuf, String)>> = Mutex::new(Vec::new());
+        static REFUSE: Mutex<bool> = Mutex::new(false);
+        fn close(rex: &Path, name: &str) -> Result<(), String> {
+            CLOSED.lock().unwrap().push((rex.to_owned(), name.into()));
+            Ok(())
+        }
+        fn stop(_: &Path, _: &str) -> Result<(), String> {
+            if *REFUSE.lock().unwrap() { Err("error: sandboxd is not running".into()) } else { Ok(()) }
+        }
+        fn rex() -> Option<Rex> { Some(Rex { app: "/Applications/Rex.app".into(), cli: "/Applications/Rex.app/rex".into() }) }
+        let mut rt = launch_with((900.0, 600.0), Backend { stop, find_rex: rex, close_rex_session: close, ..offline() });
+        wait_until(&mut rt, loaded);
+
+        *REFUSE.lock().unwrap() = true;
+        click(&mut rt, "detail-stop");
+        wait_until(&mut rt, |s| s.stopping.is_empty() && s.stop_failed.is_some());
+        settle(&mut rt);
+        assert!(CLOSED.lock().unwrap().is_empty(), "still running, so its session stays");
+
+        *REFUSE.lock().unwrap() = false;
+        click(&mut rt, "detail-stop");
+        wait_until(&mut rt, |_| !CLOSED.lock().unwrap().is_empty());
+        assert_eq!(*CLOSED.lock().unwrap(), [(PathBuf::from("/Applications/Rex.app/rex"), LONG_NAME.to_owned())]);
+    }
+
+    #[test]
+    fn a_failed_stop_says_why_on_its_sandbox_and_lists_again() {
+        static LISTS: AtomicUsize = AtomicUsize::new(0);
+        fn counted(_: &Path) -> Result<Vec<Sandbox>, String> {
+            LISTS.fetch_add(1, Ordering::SeqCst);
+            Ok(samples())
+        }
+        fn refuse(_: &Path, _: &str) -> Result<(), String> { Err("error: sandboxd is not running".into()) }
+        let mut rt = launch_with((900.0, 600.0), Backend { list: counted, stop: refuse, ..offline() });
+        wait_until(&mut rt, loaded);
+        wait_until(&mut rt, |s| !s.listing);
+        let before = LISTS.load(Ordering::SeqCst);
+
+        click(&mut rt, "detail-stop");
+        wait_until(&mut rt, |s| s.stopping.is_empty());
+        assert_eq!(text_of(&rt, "detail-stop-error").as_deref(), Some("error: sandboxd is not running"));
+        assert!(LISTS.load(Ordering::SeqCst) > before, "listed again to show what's so");
+        assert_eq!(text_of(&rt, "detail-stop/label").as_deref(), Some("Stop"), "still running, so Stop is back");
+
+        click(&mut rt, "opencode-website");
+        assert!(rt.find("detail-stop-error").is_none(), "only on the sandbox it failed for");
+        click(&mut rt, LONG_NAME);
+        assert!(rt.find("detail-stop-error").is_some());
+    }
+
+    #[test]
+    fn only_a_running_sandbox_can_be_stopped() {
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        fn stop(_: &Path, _: &str) -> Result<(), String> {
+            CALLS.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+        let mut rt = launch_with((900.0, 600.0), Backend { stop, ..offline() });
+        wait_until(&mut rt, loaded);
+        for name in ["codex-pail", "opencode-website", "copilot-data-pipeline"] {
+            click(&mut rt, name);
+            assert!(rt.find("detail-stop").is_none(), "{name} has no Stop");
+            rt.update(stop_sandbox);
+            settle(&mut rt);
+        }
+        rt.update(|s, _| s.selected = None);
+        rt.update(stop_sandbox);
+        settle(&mut rt);
+        assert_eq!(CALLS.load(Ordering::SeqCst), 0, "the menu does nothing either");
     }
 
     /// Picks `label` in Settings' Open sessions in control.
