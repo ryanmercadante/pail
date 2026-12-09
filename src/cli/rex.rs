@@ -10,10 +10,10 @@ use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 
-use crate::process;
+use crate::cli::process;
 #[cfg(test)]
 use crate::sandbox::Sandbox;
-use crate::session::Job;
+use crate::cli::session::Job;
 
 /// How long each `rex` call gets. Rex's own limit for a request is 10 seconds.
 const TIMEOUT: Duration = Duration::from_secs(15);

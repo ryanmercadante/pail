@@ -7,7 +7,7 @@ use rune::{El, Key, KeyEvent, Mods, TextEdit, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, Callout, Dialog, Field, Kit, Loader, TextInput};
 
 use crate::sandbox::Sandbox;
-use crate::shell::quoted;
+use crate::cli::shell::quoted;
 
 /// Every new sandbox runs Codex for now.
 pub const AGENT: &str = "codex";

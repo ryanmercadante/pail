@@ -1,0 +1,73 @@
+//! The New Sandbox form: opening it, picking a folder, and creating the sandbox.
+
+use super::*;
+
+/// New Sandbox: opens the form, with the name field focused. Not again while it's open: ⌘N comes
+/// from the menu bar, past the dialog, and a new form would lose track of a create under way.
+pub(super) fn new_sandbox(s: &mut State, tx: &mut Tx) {
+    if !matches!(s.cli, Cli::Ready { .. }) || s.settings_open || s.draft.is_open() || s.removal.is_some() { return }
+    s.draft.open();
+    tx.focus("new-name", false);
+}
+
+/// Create: runs `sbx create` for the form, then lists the sandboxes so the new one can be
+/// selected. Does nothing while the form is incomplete or already creating, so a double-click
+/// creates once.
+pub(super) fn create(s: &mut State, _: &mut Tx) {
+    let Cli::Ready { path, .. } = &s.cli else { return };
+    let Some((name, folder)) = s.draft.to_create(rows(s)) else { return };
+    let (create, path) = (s.backend.create, path.clone());
+    s.draft.creating = true;
+    s.draft.error = None;
+    let work = move || {
+        let made = create(&path, &name, AGENT, &folder);
+        (name, made)
+    };
+    if let Err(message) = in_background(s, "sbx create", work, created) {
+        s.draft.creating = false;
+        s.draft.error = Some(message);
+    }
+}
+
+/// What a Create came back with: the name it tried, and whether `sbx create` made it.
+pub(super) type Created = (String, Result<(), String>);
+
+/// A created sandbox is listed: a listing starts now, newer than any still out, and its answer
+/// closes the form and selects the sandbox ([`finish_create`]). A failure keeps the form for
+/// another try, and lists again, so a sandbox made elsewhere under that name shows as taken.
+pub(super) fn created(s: &mut State, (name, made): Created, tx: &mut Tx) {
+    match made {
+        Ok(()) => s.created = Some(name),
+        Err(message) => {
+            s.draft.creating = false;
+            s.draft.error = Some(message);
+            tx.focus("new-name", false);
+        }
+    }
+    start_list(s);
+}
+
+/// After the listing that follows a create: closes the form and selects the new sandbox, returning
+/// its name to scroll to.
+pub(super) fn finish_create(s: &mut State) -> Option<String> {
+    let name = s.created.take()?;
+    s.draft.creating = false;
+    s.draft.close();
+    s.selected = Some(name.clone());
+    Some(name)
+}
+
+/// The native folder picker, starting beside the folder already chosen, if any. Cancelling it
+/// leaves the form as it was.
+pub(super) fn choose_folder(s: &mut State, tx: &mut Tx) {
+    let options = FileDialogOptions {
+        title: "Choose a Folder for the New Sandbox".into(),
+        directory: s.draft.folder.as_deref().and_then(Path::parent).map(Path::to_path_buf),
+        ..FileDialogOptions::new()
+    };
+    tx.open_folder(options, |s: &mut State, answer, _| match answer {
+        Ok(Some(folder)) => s.draft.choose(folder),
+        Ok(None) => {}
+        Err(e) => eprintln!("pail: the folder picker failed: {}", e.0),
+    });
+}

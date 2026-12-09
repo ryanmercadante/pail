@@ -9,7 +9,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use crate::sandbox::Sandbox;
-use crate::shell::quoted;
+use crate::cli::shell::quoted;
 
 /// A command to run in the user's terminal app: interactive, so it gets a window or tab of its
 /// own.

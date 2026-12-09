@@ -4,7 +4,7 @@
 use rune::{El, Shortcut, col, row};
 use rune_kit::{Keybind, Kit};
 
-use crate::settings;
+use crate::ui::settings;
 
 pub const NEW_SANDBOX: &str = "cmd+n";
 pub const OPEN_SESSION: &str = "cmd+o";

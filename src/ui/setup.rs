@@ -4,13 +4,13 @@
 use rune::{El, Tx, row};
 use rune_kit::{Button, Kit, Link};
 
-use crate::notice;
-use crate::sbx::{self, Cli};
+use crate::ui::notice;
+use crate::cli::sbx::{self, Cli};
 
 pub fn view<S: 'static>(cli: &Cli, k: &Kit, retry: impl Fn(&mut S, &mut Tx) + 'static) -> El {
     let retry = Button::new("Retry").on_press_tx(retry).build(k).key("setup-retry");
     match cli {
-        // main.rs shows the sandboxes instead of this view once the CLI is ready.
+        // The app shows the sandboxes instead of this view once the CLI is ready.
         Cli::Checking | Cli::Ready { .. } => notice::loading(k, "setup", "Looking for Docker Sandboxes…"),
         Cli::Missing => notice::message(k, "setup", "Docker Sandboxes isn't installed",
             "Pail manages sandboxes through Docker's sbx command-line tool. Install it with Homebrew in Terminal, then choose Retry.",

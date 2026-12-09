@@ -1,0 +1,249 @@
+//! The app: its state, what each action does to it, and the window and menus that show it. Each
+//! file here holds one area's handlers; they share [`State`], which lives here so all of them can
+//! reach its fields. `ui` draws, and `cli` runs `sbx`, `rex` and Terminal.
+
+mod account;
+mod actions;
+mod create;
+mod listing;
+mod preferences;
+mod scenes;
+#[cfg(test)]
+mod tests;
+mod view;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use rune::machine::{Attempt, Seq};
+use rune::prefs::Prefs;
+use rune::{AppHandle, AppSpec, Chrome, Cx, El, FileDialogOptions, Icon, Key, KeyEvent, MenuItem, Mods, TextEdit, Tx, WakeKey, col, row, text};
+use rune_kit::shell::{PaneState, Sidebar, SidebarRow, SplitView};
+use rune_kit::{IconButton, IconButtonVariant, Kit};
+
+use crate::cli::{rex, sbx, session};
+use crate::sandbox::{self, Sandbox};
+use crate::ui::{accounts, detail, inventory, new_sandbox, remove, settings, setup, shortcuts, status};
+use accounts::Account;
+use inventory::Inventory;
+use new_sandbox::{AGENT, Draft};
+use rex::Rex;
+use sbx::Cli;
+use settings::{OpenIn, Page, Scheme};
+
+use account::*;
+use actions::*;
+use create::*;
+use listing::*;
+use preferences::*;
+#[cfg(test)]
+use scenes::*;
+use view::*;
+
+/// The blocking `sbx` calls, run off the UI thread: the real ones, or stand-ins in tests.
+#[derive(Clone, Copy)]
+struct Backend {
+    check: fn() -> Cli,
+    list: fn(&Path) -> Result<Vec<Sandbox>, String>,
+    /// The CLI, the new sandbox's name, its agent and its folder.
+    create: fn(&Path, &str, &str, &Path) -> Result<(), String>,
+    /// `sbx stop`.
+    stop: fn(&Path, &str) -> Result<(), String>,
+    /// `sbx rm`.
+    remove: fn(&Path, &str) -> Result<(), String>,
+    /// How the OpenAI account every sandbox uses is stored, if it is.
+    openai: fn(&Path) -> Result<Option<String>, String>,
+    /// Saves an OpenAI API key for every sandbox.
+    save_key: fn(&Path, &str) -> Result<(), String>,
+    /// Removes the OpenAI account.
+    remove_account: fn(&Path) -> Result<(), String>,
+    /// Rex, when it's installed.
+    find_rex: fn() -> Option<Rex>,
+    /// Closes a stopped sandbox's Rex session, by its ID, once its tabs have closed.
+    close_rex_session: fn(&Path, &str) -> Result<(), String>,
+    /// Where settings are kept.
+    prefs: fn() -> Prefs,
+}
+
+const SBX: Backend = Backend {
+    check: sbx::check,
+    list: sbx::list,
+    create: sbx::create,
+    stop: sbx::stop,
+    remove: sbx::remove,
+    openai: sbx::openai_account,
+    save_key: sbx::save_openai_key,
+    remove_account: sbx::remove_openai_account,
+    find_rex: rex::find,
+    close_rex_session: rex::close_if_empty,
+    prefs: || Prefs::open(settings::PREFS_ID),
+};
+
+struct State {
+    /// Kept in points, so resizing the window leaves the sidebar's width alone.
+    sidebar: PaneState,
+    /// By name, so a selection can outlive a refresh of the list.
+    selected: Option<String>,
+    cli: Cli,
+    inventory: Inventory,
+    /// Fences background answers: only the latest check's or listing's answer lands, so a slow
+    /// older `sbx ls` can't overwrite a newer one.
+    checks: Seq,
+    listings: Seq,
+    /// The latest listing hasn't answered yet, so a timed refresh waits instead of piling up.
+    listing: bool,
+    /// Whether the window is in front, which sets how often the list refreshes itself.
+    focused: bool,
+    /// When, on the window's clock, the list next refreshes itself.
+    next_poll: f64,
+    /// Why refreshing a list already showing failed. The list stays up meanwhile.
+    refresh_failed: Option<String>,
+    /// Open in Terminal was just pressed: disabled until this time on the window's clock.
+    opening_until: Option<f64>,
+    /// The sandbox the last Open in Terminal failed for, and why.
+    open_failed: Option<(String, String)>,
+    /// Sandboxes `sbx stop` is stopping.
+    stopping: BTreeSet<String>,
+    /// The sandbox whose last stop failed, and why.
+    stop_failed: Option<(String, String)>,
+    /// The Rex session each sandbox's agent was opened in since launch, by sandbox name. Stop closes
+    /// only these: a session Pail didn't open, though it has the sandbox's name, isn't Pail's.
+    rex_sessions: BTreeMap<String, String>,
+    /// Remove's confirmation, while it's up.
+    removal: Option<remove::Removal>,
+    /// A sandbox `sbx create` just made. The form stays up until a listing started after the create
+    /// answers, then it's selected.
+    created: Option<String>,
+    /// Where Open in Terminal writes its scripts.
+    scripts: PathBuf,
+    /// Pail's saved settings.
+    prefs: Prefs,
+    /// Which app Open uses, as chosen in Settings.
+    open_in: OpenIn,
+    /// Rex, when it's installed.
+    rex: Option<Rex>,
+    /// The Settings dialog is showing.
+    settings_open: bool,
+    /// The page Settings shows, kept while Pail runs.
+    settings_page: Page,
+    /// Light, dark or as macOS is.
+    scheme: Scheme,
+    /// The OpenAI account every sandbox's Codex signs in with, as sbx last reported it.
+    openai: Account,
+    account_checks: Seq,
+    /// The API key being typed in Settings, while it is. Dropped once it's handed to sbx.
+    key_entry: Option<TextEdit>,
+    /// Saving or removing the account is under way.
+    account_busy: bool,
+    account_error: Option<String>,
+    /// The New Sandbox form, shown as a dialog while open.
+    draft: Draft,
+    backend: Backend,
+    /// Brings background answers back to the UI thread.
+    handle: AppHandle<State>,
+}
+
+/// The sandboxes to list: none until `sbx ls` answers.
+fn rows(s: &State) -> &[Sandbox] {
+    s.inventory.sandboxes()
+}
+
+/// Runs `work` on a task thread and applies its answer with `apply` back on the UI thread.
+fn in_background<T: Send + 'static>(s: &State, name: &str, work: impl FnOnce() -> T + Send + 'static, apply: fn(&mut State, T, &mut Tx)) -> Result<(), String> {
+    let handle = s.handle.clone();
+    rune::task::spawn(name, move || {
+        let answer = work();
+        handle.update(move |s, tx| apply(s, answer, tx));
+    })
+    .map_err(|e| format!("Couldn't start a background task: {e}"))
+}
+
+/// The app Open uses: the one chosen in Settings, or Terminal when that's Rex and Rex has gone.
+fn open_in(s: &State) -> OpenIn {
+    if s.rex.is_some() { s.open_in } else { OpenIn::Terminal }
+}
+
+/// The selected sandbox, while it's listed.
+fn selected(s: &State) -> Option<&Sandbox> {
+    s.selected.as_deref().and_then(|name| rows(s).iter().find(|r| r.name == name))
+}
+
+/// Runs Pail.
+pub(crate) fn run() {
+    app().run();
+}
+
+/// The whole app, shared by `run` and the headless tests so both run the same spec.
+fn app() -> rune::App<State> {
+    app_with(SBX)
+}
+
+/// The app with `backend` standing in for `sbx`.
+fn app_with(backend: Backend) -> rune::App<State> {
+    let spec = AppSpec {
+        min_size: Some(MIN_WINDOW),
+        on_key: Some(on_key),
+        poll: Some(poll),
+        // Starting states for headless snapshots: `cargo run -- --snap out.png --scene ready`.
+        scenes: scenes::SCENES,
+        // `App::init` below builds the state, since it needs the app's handle.
+        ..AppSpec::new("Pail", (900.0, 600.0), || unreachable!("App::init builds the state"), view)
+    };
+    // Content runs under the title bar; the traffic lights sit in the sidebar's top-left corner.
+    let chrome = Chrome { full_size_content: true, traffic_lights: Some((16.0, 25.0)), drag_regions: true };
+    let app = rune::App::new(spec).chrome(chrome);
+    let (handle, ready) = (app.handle(), app.handle());
+    app.init(move || {
+        let (prefs, rex) = ((backend.prefs)(), (backend.find_rex)());
+        let scheme = Scheme::saved(&prefs);
+        handle.set_color_scheme(scheme.native());
+        State {
+            sidebar: PaneState::new(SIDEBAR_DEFAULT).range(SIDEBAR_MIN, SIDEBAR_MAX),
+            selected: None,
+            cli: Cli::Checking,
+            inventory: Inventory::Loading,
+            checks: Seq::default(),
+            listings: Seq::default(),
+            listing: false,
+            focused: true,
+            next_poll: 0.0,
+            refresh_failed: None,
+            opening_until: None,
+            open_failed: None,
+            stopping: BTreeSet::new(),
+            stop_failed: None,
+            rex_sessions: BTreeMap::new(),
+            created: None,
+            removal: None,
+            scripts: session::scripts_dir(),
+            open_in: OpenIn::saved(&prefs, rex.is_some()),
+            prefs,
+            rex,
+            settings_open: false,
+            settings_page: Page::default(),
+            scheme,
+            openai: Account::Checking,
+            account_checks: Seq::default(),
+            key_entry: None,
+            account_busy: false,
+            account_error: None,
+            draft: Draft::default(),
+            backend,
+            handle,
+        }
+    })
+    // The first check starts once the window is up, so launch never waits on it.
+    .on_ready(move |_| ready.update(|s, _| start_check(s)))
+    .on_focus(focus_changed)
+    .menu_item(MenuItem::new("New Sandbox…", new_sandbox).id("new-sandbox").menu("File")
+        .key_equivalent(shortcuts::parse(shortcuts::NEW_SANDBOX)))
+    .menu_item(MenuItem::new("Settings…", open_settings).id("settings")
+        .key_equivalent(shortcuts::parse(shortcuts::SETTINGS)))
+    .menu_item(MenuItem::new("Open Session", open_session).id("open-session").menu("File")
+        .key_equivalent(shortcuts::parse(shortcuts::OPEN_SESSION)))
+    .menu_item(MenuItem::new("Stop Sandbox", stop_sandbox).id("stop-sandbox").menu("File"))
+    // No ⌘⌫: as a menu shortcut it would take ⌘⌫ from text fields, this dialog's included.
+    .menu_item(MenuItem::new("Remove Sandbox…", ask_remove).id("remove-sandbox").menu("File"))
+    .menu_item(MenuItem::new("Refresh", |s, _| refresh(s)).id("refresh").menu("View")
+        .key_equivalent(shortcuts::parse(shortcuts::REFRESH)))
+}

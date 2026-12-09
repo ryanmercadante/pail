@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::time::Duration;
 
-use crate::process::{self, last_lines};
+use crate::cli::process::{self, last_lines};
 use crate::sandbox::Sandbox;
 
 /// The only supported install on macOS: `brew trust docker/tap`, then `brew install docker/tap/sbx`.
@@ -248,7 +248,7 @@ fn parse_version(json: &[u8]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::process::FAILURE_LINES;
+    use crate::cli::process::FAILURE_LINES;
     use std::time::Instant;
     use std::ffi::OsString;
 

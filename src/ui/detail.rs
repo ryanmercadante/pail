@@ -5,7 +5,7 @@ use rune::{El, TextStyle, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, Kit};
 
 use crate::sandbox::Sandbox;
-use crate::status;
+use crate::ui::status;
 
 /// Open in Terminal for the card's sandbox: whether it's just been pressed, why it last failed,
 /// and what it does.

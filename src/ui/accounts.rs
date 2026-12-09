@@ -6,8 +6,8 @@
 use rune::{El, Key, KeyEvent, Mods, TextEdit, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, Kit, Loader, TextInput};
 
-use crate::session::Job;
-use crate::settings;
+use crate::cli::session::Job;
+use crate::ui::settings;
 
 /// The OpenAI account every sandbox uses, as sbx last reported it.
 #[derive(Clone, Debug, PartialEq)]

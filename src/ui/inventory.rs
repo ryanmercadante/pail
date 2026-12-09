@@ -4,7 +4,7 @@
 use rune::{El, Tx};
 use rune_kit::{Button, Kit};
 
-use crate::notice;
+use crate::ui::notice;
 use crate::sandbox::Sandbox;
 
 #[derive(Clone, Debug, PartialEq)]

@@ -1,7 +1,7 @@
 //! Pail's settings, kept with `rune::prefs` in Application Support, and the Settings dialog
 //! (Pail ▸ Settings…, ⌘,): a sidebar of pages, General (which app Open opens sessions in),
 //! Appearance (light, dark or the system's) and Accounts (the accounts agents sign in with,
-//! [`crate::accounts`]), each a card of rows with their controls on the right.
+//! [`crate::ui::accounts`]), each a card of rows with their controls on the right.
 
 use rune::prefs::Prefs;
 use rune::{Color, El, Icon, ScrollSpec, Tx, col, el, icon, row, spacer, text};
@@ -212,7 +212,7 @@ pub fn dialog<S: 'static>(v: View<S>, accounts: El, k: &Kit, layer: &mut Vec<El>
         Page::General => general(&v, k),
         Page::Appearance => appearance(&v, k),
         Page::Accounts => accounts,
-        Page::Shortcuts => crate::shortcuts::page(k),
+        Page::Shortcuts => crate::ui::shortcuts::page(k),
     };
     let content = col().key("settings-content").grow(1.0).min_w(0.0).h_full()
         .child(top)
