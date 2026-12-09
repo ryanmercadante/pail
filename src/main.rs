@@ -33,7 +33,7 @@ use accounts::Account;
 use new_sandbox::{AGENT, Draft};
 use rex::Rex;
 use rune::prefs::Prefs;
-use settings::{OpenIn, Page};
+use settings::{OpenIn, Page, Scheme};
 use sandbox::Sandbox;
 use sbx::Cli;
 
@@ -140,6 +140,8 @@ struct State {
     settings_open: bool,
     /// The page Settings shows, kept while Pail runs.
     settings_page: Page,
+    /// Light, dark or as macOS is.
+    scheme: Scheme,
     /// The OpenAI account every sandbox's Codex signs in with, as sbx last reported it.
     openai: Account,
     account_checks: Seq,
@@ -394,6 +396,13 @@ fn settings_page(s: &mut State, page: Page) {
     if page != Page::Accounts { s.key_entry = None }
 }
 
+/// Appearance: Pail's colours change at once, and the window's title bar with them.
+fn pick_scheme(s: &mut State, scheme: Scheme) {
+    s.scheme = scheme;
+    scheme.save(&mut s.prefs);
+    s.handle.set_color_scheme(scheme.native());
+}
+
 fn pick_open_in(s: &mut State, choice: OpenIn) {
     s.open_in = choice;
     choice.save(&mut s.prefs);
@@ -504,7 +513,7 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 fn view(s: &State, cx: &mut Cx<State>) -> El {
-    let k = Kit::neutral(cx.system_dark());
+    let k = Kit::neutral(s.scheme.dark(cx.system_dark()));
     let mut sidebar = rows(s).iter().fold(Sidebar::new().label("Sandboxes"), |list, sb| {
         let name = sb.name.clone();
         let select = name.clone();
@@ -567,6 +576,8 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             page: s.settings_page,
             chosen: open_in(s),
             rex_installed: s.rex.is_some(),
+            scheme: s.scheme,
+            pick_scheme,
             go: settings_page,
             pick: pick_open_in,
             close: close_settings,
@@ -622,6 +633,17 @@ fn app_with(backend: Backend) -> rune::App<State> {
                 s.openai = Account::Missing;
                 s.key_entry = Some(TextEdit::new("sk-proj-not-a-real-key"));
             }),
+            ("settings-appearance", |s| {
+                sample_scene(s, None);
+                s.settings_open = true;
+                s.settings_page = Page::Appearance;
+            }),
+            ("settings-appearance-dark", |s| {
+                sample_scene(s, None);
+                s.settings_open = true;
+                s.settings_page = Page::Appearance;
+                s.scheme = Scheme::Dark;
+            }),
             ("settings-accounts", |s| {
                 sample_scene(s, None);
                 s.settings_open = true;
@@ -651,6 +673,8 @@ fn app_with(backend: Backend) -> rune::App<State> {
     let (handle, ready) = (app.handle(), app.handle());
     app.init(move || {
         let (prefs, rex) = ((backend.prefs)(), (backend.find_rex)());
+        let scheme = Scheme::saved(&prefs);
+        handle.set_color_scheme(scheme.native());
         State {
             sidebar: PaneState::new(SIDEBAR_DEFAULT).range(SIDEBAR_MIN, SIDEBAR_MAX),
             selected: None,
@@ -670,6 +694,7 @@ fn app_with(backend: Backend) -> rune::App<State> {
             rex,
             settings_open: false,
             settings_page: Page::default(),
+            scheme,
             openai: Account::Checking,
             account_checks: Seq::default(),
             key_entry: None,
@@ -1963,5 +1988,52 @@ mod tests {
         wait_until(&mut rt, |s| loaded(s) && s.openai != Account::Checking);
         open_new_sandbox(&mut rt);
         assert!(rt.find("new-signed-out").is_none(), "not when sbx couldn't say");
+    }
+
+    /// Presses `label`'s card on Settings' Appearance page.
+    fn click_scheme(rt: &mut Runtime<State>, label: &str) {
+        let [x, y, w, h] = rt.elements().into_iter()
+            .find(|e| e.path.contains("/settings-schemes/") && e.role == "radio" && e.label.as_deref() == Some(label))
+            .unwrap_or_else(|| panic!("no {label} card")).rect;
+        rt.pointer_down(x + w / 2.0, y + h / 2.0);
+        rt.pointer_up(x + w / 2.0, y + h / 2.0);
+        settle(rt);
+    }
+
+    #[test]
+    fn appearance_picks_light_or_dark_and_keeps_it() {
+        let mut rt = runtime((900.0, 600.0));
+        assert_eq!(rt.state.scheme, Scheme::System, "as macOS is, to start");
+        click(&mut rt, "settings-button");
+        click(&mut rt, "settings-nav-appearance");
+        assert_eq!(text_of(&rt, "settings-crumb").as_deref(), Some("Appearance"));
+        // The chosen card has the focus colour's border, in the colours now showing (macOS is
+        // dark in these tests).
+        let checked = |rt: &Runtime<State>| {
+            let focus = Kit::neutral(rt.state.scheme.dark(true)).c.border_focus;
+            rt.elements().into_iter()
+                .filter(|e| e.path.contains("/settings-schemes/") && e.role == "radio" && e.border_color == Some(focus))
+                .filter_map(|e| e.label).collect::<Vec<_>>()
+        };
+        assert_eq!(checked(&rt), ["System"]);
+
+        click_scheme(&mut rt, "Light");
+        assert_eq!(rt.state.scheme, Scheme::Light);
+        assert_eq!(rt.state.prefs.get::<Scheme>("color_scheme"), Some(Scheme::Light), "saved");
+        assert_eq!(checked(&rt), ["Light"]);
+        click_scheme(&mut rt, "Dark");
+        assert_eq!(rt.state.scheme, Scheme::Dark);
+        assert_eq!(rt.state.prefs.get::<Scheme>("color_scheme"), Some(Scheme::Dark));
+    }
+
+    #[test]
+    fn a_saved_color_scheme_is_used_from_launch() {
+        fn dark_saved() -> Prefs {
+            let mut prefs = Prefs::memory();
+            Scheme::Dark.save(&mut prefs);
+            prefs
+        }
+        let rt = launch_with((900.0, 600.0), Backend { prefs: dark_saved, ..offline() });
+        assert_eq!(rt.state.scheme, Scheme::Dark);
     }
 }

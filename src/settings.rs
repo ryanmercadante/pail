@@ -1,11 +1,11 @@
 //! Pail's settings, kept with `rune::prefs` in Application Support, and the Settings dialog
-//! (Pail ▸ Settings…, ⌘,): a sidebar of pages, General (which app Open opens sessions in) and
-//! Accounts (the accounts agents sign in with, [`crate::accounts`]), each a card of rows with
-//! their controls on the right.
+//! (Pail ▸ Settings…, ⌘,): a sidebar of pages, General (which app Open opens sessions in),
+//! Appearance (light, dark or the system's) and Accounts (the accounts agents sign in with,
+//! [`crate::accounts`]), each a card of rows with their controls on the right.
 
 use rune::prefs::Prefs;
-use rune::{El, Icon, ScrollSpec, Tx, col, el, icon, row, spacer, text};
-use rune_kit::{Dialog, IconButton, IconButtonVariant, Kit, SegmentedControl, glyphs};
+use rune::{Color, El, Icon, ScrollSpec, Tx, col, el, icon, row, spacer, text};
+use rune_kit::{Dialog, IconButton, IconButtonVariant, Kit, Palette, SegmentedControl, glyphs};
 use serde::{Deserialize, Serialize};
 /// The folder in Application Support Pail's settings live in.
 pub const PREFS_ID: &str = "dev.pail.Pail";
@@ -41,20 +41,84 @@ impl OpenIn {
     }
 }
 
+/// The key for [`Scheme`].
+const SCHEME: &str = "color_scheme";
+
+/// Light or dark: Pail's colours and its window's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Scheme {
+    /// As macOS is set.
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl Scheme {
+    const ALL: [Scheme; 3] = [Scheme::System, Scheme::Light, Scheme::Dark];
+
+    fn label(self) -> &'static str {
+        match self {
+            Scheme::System => "System",
+            Scheme::Light => "Light",
+            Scheme::Dark => "Dark",
+        }
+    }
+
+    fn id(self) -> &'static str {
+        match self {
+            Scheme::System => "system",
+            Scheme::Light => "light",
+            Scheme::Dark => "dark",
+        }
+    }
+
+    /// Whether to draw dark while macOS is dark or not.
+    pub fn dark(self, system_dark: bool) -> bool {
+        match self {
+            Scheme::System => system_dark,
+            Scheme::Light => false,
+            Scheme::Dark => true,
+        }
+    }
+
+    /// The window's own light or dark: its title bar, menus and the like.
+    pub fn native(self) -> rune::ColorScheme {
+        match self {
+            Scheme::System => rune::ColorScheme::System,
+            Scheme::Light => rune::ColorScheme::Light,
+            Scheme::Dark => rune::ColorScheme::Dark,
+        }
+    }
+
+    pub fn saved(prefs: &Prefs) -> Scheme {
+        prefs.get(SCHEME).unwrap_or_default()
+    }
+
+    pub fn save(self, prefs: &mut Prefs) {
+        if let Err(e) = prefs.set(SCHEME, &self) {
+            eprintln!("pail: couldn't save settings: {e}");
+        }
+    }
+}
+
 /// A page of the Settings dialog, picked in its sidebar.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Page {
     #[default]
     General,
+    Appearance,
     Accounts,
 }
 
 impl Page {
-    const ALL: [Page; 2] = [Page::General, Page::Accounts];
+    const ALL: [Page; 3] = [Page::General, Page::Appearance, Page::Accounts];
 
     pub fn title(self) -> &'static str {
         match self {
             Page::General => "General",
+            Page::Appearance => "Appearance",
             Page::Accounts => "Accounts",
         }
     }
@@ -62,6 +126,7 @@ impl Page {
     fn id(self) -> &'static str {
         match self {
             Page::General => "general",
+            Page::Appearance => "appearance",
             Page::Accounts => "accounts",
         }
     }
@@ -69,6 +134,7 @@ impl Page {
     fn icon(self) -> &'static Icon {
         match self {
             Page::General => &GENERAL_ICON,
+            Page::Appearance => &APPEARANCE_ICON,
             Page::Accounts => &ACCOUNTS_ICON,
         }
     }
@@ -78,6 +144,12 @@ static GENERAL_ICON: Icon = Icon {
     name: "pail-settings-general",
     view: 16.0,
     body: r#"<path d="M2.5 5h11M2.5 11h11" stroke="currentColor" stroke-linecap="round"/><circle cx="10" cy="5" r="1.75" fill="var(--bg, #000)" stroke="currentColor"/><circle cx="6" cy="11" r="1.75" fill="var(--bg, #000)" stroke="currentColor"/>"#,
+};
+
+static APPEARANCE_ICON: Icon = Icon {
+    name: "pail-settings-appearance",
+    view: 16.0,
+    body: r#"<circle cx="8" cy="8" r="5.75" stroke="currentColor"/><path d="M8 2.25a5.75 5.75 0 0 1 0 11.5z" fill="currentColor"/>"#,
 };
 
 static ACCOUNTS_ICON: Icon = Icon {
@@ -96,6 +168,8 @@ pub struct View<S> {
     /// What Open uses now. Rex is offered only while it's installed.
     pub chosen: OpenIn,
     pub rex_installed: bool,
+    pub scheme: Scheme,
+    pub pick_scheme: fn(&mut S, Scheme),
     pub go: fn(&mut S, Page),
     pub pick: fn(&mut S, OpenIn),
     pub close: fn(&mut S),
@@ -126,6 +200,7 @@ pub fn dialog<S: 'static>(v: View<S>, accounts: El, k: &Kit, layer: &mut Vec<El>
 
     let page = match v.page {
         Page::General => general(&v, k),
+        Page::Appearance => appearance(&v, k),
         Page::Accounts => accounts,
     };
     let content = col().key("settings-content").grow(1.0).min_w(0.0).h_full()
@@ -174,6 +249,71 @@ fn general<S: 'static>(v: &View<S>, k: &Kit) -> El {
     col().child(section(k, "settings-sessions", "Sessions", vec![setting("settings-open-in-row", copy, control)]))
 }
 
+/// Appearance: light, dark or the system's, each a card with a little Pail in it.
+fn appearance<S: 'static>(v: &View<S>, k: &Kit) -> El {
+    let pick = v.pick_scheme;
+    let cards = Scheme::ALL.into_iter().fold(row().key("settings-schemes").w_full().gap(12.0), |cards, scheme| {
+        let here = scheme == v.scheme;
+        cards.child(col().key(format!("settings-scheme-{}", scheme.id())).role("radio").label(scheme.label()).checked(here)
+            .grow(1.0).min_w(0.0).padding(8.0).gap(8.0).items_center().radius(10.0)
+            .fill(k.c.layer_01)
+            .border(if here { 2.0 } else { 1.0 }, if here { k.c.border_focus } else { k.c.border_muted })
+            .hover(k.c.hover)
+            .on_press(move |s: &mut S| pick(s, scheme))
+            .child(preview(scheme))
+            .child(text(scheme.label()).font(k.ty.ui).color(if here { k.c.text_base } else { k.c.text_muted })))
+    });
+    col().child(col().key("settings-scheme").w_full().gap(10.0)
+        .child(text("Color scheme").key("heading").font(k.ty.ui_medium).color(k.c.text_base))
+        .child(cards))
+}
+
+const PREVIEW: (f32, f32) = (150.0, 88.0);
+
+/// A little Pail window in `scheme`'s colours: System's is half light, half dark.
+fn preview(scheme: Scheme) -> El {
+    let (w, h) = PREVIEW;
+    let light = Kit::neutral(false);
+    let dark = Kit::neutral(true);
+    let frame = el().size(w, h).radius(6.0).clip_rounded(6.0);
+    match scheme {
+        Scheme::Light => frame.child(mock(&light.c)),
+        Scheme::Dark => frame.child(mock(&dark.c)),
+        Scheme::System => frame.child(mock(&light.c))
+            .child(el().absolute(w / 2.0, 0.0).size(w / 2.0, h).clip_rounded(0.0)
+                .child(mock(&dark.c).absolute(-w / 2.0, 0.0))),
+    }
+}
+
+/// The window [`preview`] draws: a sidebar of rows, a title, a card of statuses and a field.
+fn mock(c: &Palette) -> El {
+    let (w, h) = PREVIEW;
+    let side = 34.0;
+    let bar = |x: f32, y: f32, bw: f32, bh: f32, fill: Color| el().absolute(x, y).size(bw, bh).radius(bh / 2.0).fill(fill);
+    let status = |y: f32, dot: Color| row().absolute(5.0, y).gap(3.0).center_y()
+        .child(el().size(3.0, 3.0).radius(1.5).fill(dot))
+        .child(el().size(16.0, 2.5).radius(1.25).fill(c.layer_03));
+    el().size(w, h).fill(c.bg_base)
+        .child(el().absolute(0.0, 0.0).size(side, h).fill(c.bg_deep))
+        .child(el().absolute(side, 0.0).size(1.0, h).fill(c.border_muted))
+        .child(el().absolute(6.0, 8.0).size(side - 12.0, 6.0).radius(3.0).border(1.0, c.border_base))
+        .child(bar(6.0, 20.0, side - 12.0, 5.0, c.layer_03))
+        .child(bar(6.0, 29.0, side - 12.0, 5.0, c.layer_03))
+        .child(bar(6.0, 38.0, side - 12.0, 5.0, c.layer_03))
+        .child(bar(side + 40.0, 10.0, 34.0, 7.0, c.layer_03))
+        .child(bar(side + 10.0, 26.0, 46.0, 4.0, c.layer_02))
+        .child(bar(side + 10.0, 34.0, 32.0, 4.0, c.layer_02))
+        .child(el().absolute(w - 38.0, 8.0).size(30.0, 32.0).radius(4.0).fill(c.layer_01).border(1.0, c.border_muted)
+            .child(status(5.0, c.success.fg))
+            .child(status(14.0, c.info.fg))
+            .child(status(23.0, c.warning.fg)))
+        .child(row().absolute(side + 8.0, h - 19.0).size(w - side - 16.0, 12.0).px(4.0).center_y().radius(6.0)
+            .fill(c.layer_01).border(1.0, c.border_muted)
+            .child(el().size(24.0, 2.5).radius(1.25).fill(c.layer_03))
+            .child(spacer())
+            .child(el().size(6.0, 6.0).radius(3.0).fill(c.bg_accent)))
+}
+
 /// A titled card of rows with hairlines between them, as T3 Code's and OpenCode's settings
 /// have them.
 pub fn section(k: &Kit, key: &str, heading: &str, rows: Vec<El>) -> El {
@@ -207,6 +347,18 @@ pub fn description(k: &Kit, s: impl Into<String>) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_color_scheme_follows_macos_until_one_is_chosen() {
+        let mut prefs = Prefs::memory();
+        assert_eq!(Scheme::saved(&prefs), Scheme::System);
+        assert!(Scheme::System.dark(true) && !Scheme::System.dark(false));
+        assert!(!Scheme::Light.dark(true) && Scheme::Dark.dark(false));
+        Scheme::Dark.save(&mut prefs);
+        assert_eq!(Scheme::saved(&prefs), Scheme::Dark);
+        assert_eq!(serde_json::to_value(Scheme::Light).unwrap(), "light");
+        assert_eq!(Scheme::Light.native(), rune::ColorScheme::Light);
+    }
 
     #[test]
     fn rex_is_the_first_choice_when_installed_and_a_choice_is_kept() {
