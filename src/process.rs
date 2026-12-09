@@ -6,6 +6,7 @@ use std::io::{self, Read, Write};
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// How much of a failed command's output Pail shows: the end, where the error usually is.
@@ -43,12 +44,15 @@ pub fn output_with<A: AsRef<OsStr>>(program: &Path, args: &[A], input: Option<Ve
         }
         std::thread::sleep(Duration::from_millis(10));
     };
-    // Something the command started can keep the pipes open after it exits; don't wait past the
-    // deadline.
-    let rest = deadline.saturating_duration_since(Instant::now()).max(Duration::from_millis(100));
-    let read = |rx: Receiver<Vec<u8>>| rx.recv_timeout(rest).unwrap_or_default();
-    Ok(Output { status, stdout: read(stdout), stderr: read(stderr) })
+    // Something the command started, such as a daemon, can keep the pipes open after it exits.
+    // What the command wrote is in the pipes by now, so the readers get a moment for it, not until
+    // the pipes close.
+    let until = Instant::now() + AFTER_EXIT;
+    Ok(Output { status, stdout: stdout.take(until), stderr: stderr.take(until) })
 }
+
+/// How long the pipes' readers get, once the command has exited, to read what it left in them.
+const AFTER_EXIT: Duration = Duration::from_millis(250);
 
 /// `sbx ls` for `sbx --no-input ls --json`: the tool's name and its first argument that isn't a flag.
 fn described<A: AsRef<OsStr>>(program: &Path, args: &[A]) -> String {
@@ -59,17 +63,39 @@ fn described<A: AsRef<OsStr>>(program: &Path, args: &[A]) -> String {
     }
 }
 
-/// Reads `pipe` to its end on a thread of its own.
-fn drain(pipe: Option<impl Read + Send + 'static>) -> Receiver<Vec<u8>> {
-    let (tx, rx) = mpsc::channel();
+/// A pipe read on a thread of its own, keeping what's arrived so far.
+struct Drain {
+    bytes: Arc<Mutex<Vec<u8>>>,
+    /// Hangs up when the pipe has closed.
+    closed: Receiver<()>,
+}
+
+impl Drain {
+    /// What was read by the time the pipe closed, or by `until` if it's still open then.
+    fn take(self, until: Instant) -> Vec<u8> {
+        let _ = self.closed.recv_timeout(until.saturating_duration_since(Instant::now()));
+        std::mem::take(&mut *self.bytes.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+}
+
+fn drain(pipe: Option<impl Read + Send + 'static>) -> Drain {
+    let (bytes, (done, closed)) = (Arc::new(Mutex::new(Vec::new())), mpsc::channel::<()>());
     if let Some(mut pipe) = pipe {
+        let bytes = bytes.clone();
         std::thread::spawn(move || {
-            let mut bytes = Vec::new();
-            let _ = pipe.read_to_end(&mut bytes);
-            let _ = tx.send(bytes);
+            let _done = done;
+            let mut chunk = [0; 8192];
+            loop {
+                match pipe.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(n) => bytes.lock().unwrap_or_else(|e| e.into_inner()).extend_from_slice(&chunk[..n]),
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                    Err(_) => break,
+                }
+            }
         });
     }
-    rx
+    Drain { bytes, closed }
 }
 
 /// What a failed command said, preferring its error output, cut to its last few lines.
@@ -85,5 +111,40 @@ pub fn last_lines(text: String) -> String {
     match lines.len().checked_sub(FAILURE_LINES) {
         Some(cut) if cut > 0 => format!("…\n{}", lines[cut..].join("\n")),
         _ => text,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn script(test: &str, body: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("pail test {}-process-{test}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("tool");
+        std::fs::write(&path, body).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        (dir, path)
+    }
+
+    #[test]
+    fn what_a_command_said_isnt_lost_when_something_it_started_keeps_the_pipes_open() {
+        // Like sbx starting its daemon: the daemon inherits stdout and outlives the command.
+        let (dir, tool) = script("daemon", "#!/bin/sh\necho '[{\"name\":\"a\"}]'\nsleep 5 &\nexit 0\n");
+        let started = Instant::now();
+        let out = output(&tool, &[] as &[&str], Duration::from_secs(10)).unwrap();
+        assert_eq!(String::from_utf8(out.stdout).unwrap(), "[{\"name\":\"a\"}]\n");
+        assert!(started.elapsed() < Duration::from_secs(2), "didn't wait for the daemon: {:?}", started.elapsed());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reads_more_than_a_pipe_holds() {
+        let (dir, tool) = script("big", "#!/bin/sh\nhead -c 300000 /dev/zero | tr '\\0' x\n");
+        let out = output(&tool, &[] as &[&str], Duration::from_secs(10)).unwrap();
+        assert_eq!(out.stdout.len(), 300_000);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

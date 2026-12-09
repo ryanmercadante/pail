@@ -52,11 +52,12 @@ pub fn script(sbx: &Path, sandbox: &Sandbox) -> String {
 }
 
 /// The script for `job`. It starts in the job's folder, or the home folder when there's none or
-/// it's gone, and replaces itself with the command, so the window closes with it; one kept open
-/// runs it instead and waits for Return.
+/// it's gone, and replaces itself with the command, which ends the script with it; one kept open
+/// runs it instead and waits for Return. The comment names the job on one line: a line break in a
+/// sandbox's name, which comes from `sbx ls`, would otherwise end the comment and run the rest.
 pub fn job_script(job: &Job) -> String {
     let cd = match &job.cwd {
-        Some(cwd) => format!("cd {} 2>/dev/null || cd\n", quoted(cwd)),
+        Some(cwd) => format!("cd -- {} 2>/dev/null || cd\n", quoted(cwd)),
         None => "cd\n".to_owned(),
     };
     let command = job.argv.iter().map(|a| quoted(a)).collect::<Vec<_>>().join(" ");
@@ -65,7 +66,8 @@ pub fn job_script(job: &Job) -> String {
     } else {
         format!("exec {command}\n")
     };
-    format!("#!/bin/sh\n# Pail wrote this to {}.\n{cd}{run}", job.purpose)
+    let purpose: String = job.purpose.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    format!("#!/bin/sh\n# Pail wrote this to {purpose}.\n{cd}{run}")
 }
 
 /// Writes `job`'s script into `dir`, readable and runnable only by the user, and returns its
@@ -97,7 +99,7 @@ mod tests {
     fn runs_sbx_from_the_first_workspace() {
         let sb = sandbox("codex-my-website", &["/Users/dev/My Website", "/Users/dev/docs"]);
         assert_eq!(script(Path::new("/opt/homebrew/bin/sbx"), &sb),
-            "#!/bin/sh\n# Pail wrote this to open the codex-my-website sandbox's agent.\ncd '/Users/dev/My Website' 2>/dev/null || cd\nexec /opt/homebrew/bin/sbx run --name codex-my-website\n");
+            "#!/bin/sh\n# Pail wrote this to open the codex-my-website sandbox's agent.\ncd -- '/Users/dev/My Website' 2>/dev/null || cd\nexec /opt/homebrew/bin/sbx run --name codex-my-website\n");
     }
 
     #[test]
@@ -109,7 +111,7 @@ mod tests {
     #[test]
     fn nothing_in_a_name_or_path_runs_as_shell() {
         let script = script(Path::new("/opt/sbx"), &sandbox("x'; touch pwned; '", &["/tmp/$(touch pwned)"]));
-        assert!(script.contains(r"cd '/tmp/$(touch pwned)' 2>/dev/null || cd"), "{script}");
+        assert!(script.contains(r"cd -- '/tmp/$(touch pwned)' 2>/dev/null || cd"), "{script}");
         assert!(script.contains(r"exec /opt/sbx run --name 'x'\''; touch pwned; '\'''"), "{script}");
     }
 
@@ -151,6 +153,23 @@ mod tests {
         let out = std::process::Command::new(&path).output().unwrap();
         let out = String::from_utf8(out.stdout).unwrap();
         assert_eq!(out, format!("{}\nrun|--name|it's-mine|", work.display()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_line_break_in_a_listed_name_doesnt_run_the_rest() {
+        let dir = std::env::temp_dir().join(format!("pail test {}-session-newline", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake = dir.join("sbx");
+        std::fs::write(&fake, "#!/bin/sh\nprintf '%s|' \"$@\"\n").unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let marker = dir.join("pwned");
+        let name = format!("x\ntouch '{}'\n", marker.display());
+        let path = write(&dir.join("scripts"), &Job::agent(&fake, &sandbox(&name, &["-x"]))).unwrap();
+        let out = std::process::Command::new(&path).current_dir(&dir).output().unwrap();
+        assert!(!marker.exists(), "the name ran as a command:\n{}", std::fs::read_to_string(&path).unwrap());
+        assert_eq!(String::from_utf8(out.stdout).unwrap(), format!("run|--name|{name}|"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -21,7 +21,7 @@ mod setup;
 mod shell;
 mod status;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use rune::machine::{Attempt, Seq};
@@ -93,7 +93,7 @@ struct Backend {
     remove_account: fn(&Path) -> Result<(), String>,
     /// Rex, when it's installed.
     find_rex: fn() -> Option<Rex>,
-    /// Closes a stopped sandbox's Rex session once its tabs have closed.
+    /// Closes a stopped sandbox's Rex session, by its ID, once its tabs have closed.
     close_rex_session: fn(&Path, &str) -> Result<(), String>,
     /// Where settings are kept.
     prefs: fn() -> Prefs,
@@ -139,6 +139,12 @@ struct State {
     stopping: BTreeSet<String>,
     /// The sandbox whose last stop failed, and why.
     stop_failed: Option<(String, String)>,
+    /// The Rex session each sandbox's agent was opened in since launch, by sandbox name. Stop closes
+    /// only these: a session Pail didn't open, though it has the sandbox's name, isn't Pail's.
+    rex_sessions: BTreeMap<String, String>,
+    /// A sandbox `sbx create` just made. The form stays up until a listing started after the create
+    /// answers, then it's selected.
+    created: Option<String>,
     /// Where Open in Terminal writes its scripts.
     scripts: PathBuf,
     /// Pail's saved settings.
@@ -183,13 +189,25 @@ fn in_background<T: Send + 'static>(s: &State, name: &str, work: impl FnOnce() -
     .map_err(|e| format!("Couldn't start a background task: {e}"))
 }
 
-/// ⌘R and the window coming to the front: list again, or look for the CLI again when it wasn't
-/// ready, so installing it in Terminal and switching back is enough. Nothing while a check runs.
+/// ⌘R, Retry and the window coming to the front: list again, or look for the CLI again when it
+/// wasn't ready, so installing it in Terminal and switching back is enough. A list that's failing
+/// looks for it again too, in case sbx moved; the list showing stays up meanwhile. Nothing while a
+/// check runs.
 fn refresh(s: &mut State) {
+    let failing = s.refresh_failed.is_some() || matches!(s.inventory, Inventory::Failed(_));
     match s.cli {
         Cli::Checking => {}
+        Cli::Ready { .. } if failing => recheck(s),
         Cli::Ready { .. } => start_list(s),
         Cli::Missing | Cli::Failed { .. } => start_check(s),
+    }
+}
+
+/// Looks for the CLI again without clearing what's showing; the answer lists again.
+fn recheck(s: &mut State) {
+    let (check, attempt) = (s.backend.check, s.checks.next());
+    if let Err(message) = in_background(s, "sbx version", move || (attempt, check()), |s, answer, _| checked(s, answer)) {
+        s.refresh_failed = Some(message);
     }
 }
 
@@ -214,10 +232,19 @@ fn checked(s: &mut State, (attempt, cli): (Attempt, Cli)) {
     start_account_check(s);
 }
 
-/// Asks sbx how the OpenAI account is stored. What's showing stays until the answer.
+/// Asks sbx how the OpenAI account is stored. What's showing stays until the answer. Without a
+/// working sbx there's no asking, which Settings says.
 fn start_account_check(s: &mut State) {
-    let Cli::Ready { path, .. } = &s.cli else { return };
-    let (openai, path, attempt) = (s.backend.openai, path.clone(), s.account_checks.next());
+    let path = match &s.cli {
+        Cli::Ready { path, .. } => path.clone(),
+        Cli::Checking => return,
+        Cli::Missing | Cli::Failed { .. } => {
+            s.account_checks.next();
+            s.openai = Account::NoCli;
+            return;
+        }
+    };
+    let (openai, attempt) = (s.backend.openai, s.account_checks.next());
     let started = in_background(s, "sbx secret ls", move || (attempt, openai(&path)), |s, (attempt, answer), _| {
         if attempt == s.account_checks.current() { s.openai = Account::from_answer(answer) }
     });
@@ -286,23 +313,28 @@ fn start_list(s: &mut State) {
         s.inventory = Inventory::Loading;
     }
     s.listing = true;
-    if let Err(message) = in_background(s, "sbx ls", move || (attempt, list(&path)), |s, answer, _| listed(s, answer)) {
+    let started = in_background(s, "sbx ls", move || (attempt, list(&path)), |s, answer, tx| {
+        if listed(s, answer) && let Some(name) = finish_create(s) { tx.scroll_into_view(name) }
+    });
+    if let Err(message) = started {
         listed(s, (attempt, Err(message)));
+        finish_create(s);
     }
 }
 
 /// Applies the latest listing. The selection stays while its sandbox is listed and clears when it
 /// goes. The first list to arrive selects its first sandbox. A failure replaces only a list that
-/// isn't showing yet; one already up stays, with a note in the sidebar.
-fn listed(s: &mut State, (attempt, answer): (Attempt, Result<Vec<Sandbox>, String>)) {
-    if attempt != s.listings.current() { return }
+/// isn't showing yet; one already up stays, with a note in the sidebar. False for an answer a newer
+/// listing has replaced, which is dropped.
+fn listed(s: &mut State, (attempt, answer): (Attempt, Result<Vec<Sandbox>, String>)) -> bool {
+    if attempt != s.listings.current() { return false }
     s.listing = false;
     let first = !matches!(s.inventory, Inventory::Loaded(_));
     s.inventory = match answer {
         Ok(list) => Inventory::Loaded(list),
         Err(message) if !first => {
             s.refresh_failed = Some(message);
-            return;
+            return true;
         }
         Err(message) => Inventory::Failed(message),
     };
@@ -313,6 +345,7 @@ fn listed(s: &mut State, (attempt, answer): (Attempt, Result<Vec<Sandbox>, Strin
         None if first => rows.first().map(|r| r.name.clone()),
         _ => None,
     };
+    true
 }
 
 /// Refreshes the list on a timer, also while Pail is behind other windows, so changes made in
@@ -375,9 +408,10 @@ fn launch(s: &mut State, job: session::Job, tx: &mut Tx) {
     // Each way ends with something for macOS to open: Terminal's script, or Rex itself.
     let work = move || {
         let opened = match (app, rex) {
-            (OpenIn::Rex, Some(rex)) => rex::open(&rex.cli, &job).map(|()| rex.app)
+            (OpenIn::Rex, Some(rex)) => rex::open(&rex.cli, &job).map(|session| (rex.app, Some(session)))
                 .map_err(|e| format!("Rex didn't open the session: {e}")),
-            _ => session::write(&dir, &job).map_err(|e| format!("Couldn't write the script for Terminal: {e}")),
+            _ => session::write(&dir, &job).map(|script| (script, None))
+                .map_err(|e| format!("Couldn't write the script for Terminal: {e}")),
         };
         (job.title, opened)
     };
@@ -386,28 +420,45 @@ fn launch(s: &mut State, job: session::Job, tx: &mut Tx) {
     }
 }
 
-fn opened(s: &mut State, (name, opened): (String, Result<PathBuf, String>), tx: &mut Tx) {
-    let opened = opened.and_then(|path| tx.open_path(&path).map_err(|e| format!("Couldn't open {}: {e:?}", path.display())));
+/// What opening came back with: the job's title, and what for macOS to open with the Rex session
+/// it went into, if it did.
+type Opened = (String, Result<(PathBuf, Option<String>), String>);
+
+fn opened(s: &mut State, (name, opened): Opened, tx: &mut Tx) {
+    let opened = opened.and_then(|(path, session)| {
+        tx.open_path(&path).map(|()| session).map_err(|e| format!("Couldn't open {}: {e:?}", path.display()))
+    });
     match opened {
-        Ok(()) => s.next_poll = s.next_poll.min(tx.clock() + OPEN_REFRESH),
+        Ok(session) => {
+            if let Some(session) = session { s.rex_sessions.insert(name, session); }
+            s.next_poll = s.next_poll.min(tx.clock() + OPEN_REFRESH);
+        }
         Err(message) => s.open_failed = Some((name, message)),
     }
 }
 
 /// Stop: runs `sbx stop` for the selected sandbox, when it's running, then lists the sandboxes
-/// again so it shows as sbx sees it. Pressing again while it stops does nothing.
+/// again so it shows as sbx sees it. Pressing again while it stops does nothing. Stopping ends the
+/// agents' tabs but Rex keeps their session, so the session Pail opened the sandbox in closes too
+/// once it's empty, still as part of stopping, so Open can't add a tab to it as it goes.
 fn stop_sandbox(s: &mut State, _: &mut Tx) {
     let Cli::Ready { path, .. } = &s.cli else { return };
     let Some(sandbox) = selected(s) else { return };
     if sandbox.status != "running" || s.stopping.contains(&sandbox.name) { return }
-    let (stop, list, path, name) = (s.backend.stop, s.backend.list, path.clone(), sandbox.name.clone());
+    let (stop, path, name) = (s.backend.stop, path.clone(), sandbox.name.clone());
+    let close = s.rex.as_ref().zip(s.rex_sessions.get(&name))
+        .map(|(rex, session)| (s.backend.close_rex_session, rex.cli.clone(), session.clone()));
     s.stopping.insert(name.clone());
     s.stop_failed = None;
     let work = {
         let name = name.clone();
         move || {
             let stopped = stop(&path, &name);
-            (name, stopped, list(&path))
+            if let (Ok(()), Some((close, cli, session))) = (&stopped, close)
+                && let Err(message) = close(&cli, &session) {
+                eprintln!("pail: couldn't close the stopped sandbox's Rex session: {message}");
+            }
+            (name, stopped)
         }
     };
     if let Err(message) = in_background(s, "sbx stop", work, stopped) {
@@ -416,26 +467,24 @@ fn stop_sandbox(s: &mut State, _: &mut Tx) {
     }
 }
 
-/// What a Stop came back with: the sandbox, whether `sbx stop` stopped it, and the listing after.
-type Stopped = (String, Result<(), String>, Result<Vec<Sandbox>, String>);
+/// What a Stop came back with: the sandbox, and whether `sbx stop` stopped it.
+type Stopped = (String, Result<(), String>);
 
-/// Shows the listing taken after the stop, which is newer than any still out, and why the stop
-/// failed if it did. A stopped sandbox's Rex session closes once the agents' tabs in it have,
-/// whichever app Open now uses, since stopping ends them but Rex keeps the empty session.
-fn stopped(s: &mut State, (name, stopped, listing): Stopped, _: &mut Tx) {
+/// Shows a stopped sandbox as stopped, as sbx just said, or why it didn't stop, then lists again
+/// for the rest. The listing starts now, so it's newer than any still out, which it replaces.
+fn stopped(s: &mut State, (name, stopped): Stopped, _: &mut Tx) {
     s.stopping.remove(&name);
     match stopped {
-        Ok(()) => if let Some(rex) = &s.rex {
-            let (close, cli, name) = (s.backend.close_rex_session, rex.cli.clone(), name.clone());
-            let closed = in_background(s, "rex kill", move || close(&cli, &name), |_, closed, _| {
-                if let Err(message) = closed { eprintln!("pail: couldn't close the stopped sandbox's Rex session: {message}") }
-            });
-            if let Err(message) = closed { eprintln!("pail: {message}") }
-        },
+        Ok(()) => {
+            s.rex_sessions.remove(&name);
+            if let Inventory::Loaded(list) = &mut s.inventory
+                && let Some(sandbox) = list.iter_mut().find(|sb| sb.name == name) {
+                sandbox.status = "stopped".into();
+            }
+        }
         Err(message) => s.stop_failed = Some((name, message)),
     }
-    let attempt = s.listings.next();
-    listed(s, (attempt, listing));
+    start_list(s);
 }
 
 /// Settings… (⌘,), and the button in the sidebar's footer. Not over the New Sandbox form.
@@ -469,9 +518,10 @@ fn pick_open_in(s: &mut State, choice: OpenIn) {
     choice.save(&mut s.prefs);
 }
 
-/// New Sandbox: opens the form, with the name field focused.
+/// New Sandbox: opens the form, with the name field focused. Not again while it's open: ⌘N comes
+/// from the menu bar, past the dialog, and a new form would lose track of a create under way.
 fn new_sandbox(s: &mut State, tx: &mut Tx) {
-    if !matches!(s.cli, Cli::Ready { .. }) || s.settings_open { return }
+    if !matches!(s.cli, Cli::Ready { .. }) || s.settings_open || s.draft.is_open() { return }
     s.draft.open();
     tx.focus("new-name", false);
 }
@@ -482,13 +532,12 @@ fn new_sandbox(s: &mut State, tx: &mut Tx) {
 fn create(s: &mut State, _: &mut Tx) {
     let Cli::Ready { path, .. } = &s.cli else { return };
     let Some((name, folder)) = s.draft.to_create(rows(s)) else { return };
-    let (create, list, path) = (s.backend.create, s.backend.list, path.clone());
+    let (create, path) = (s.backend.create, path.clone());
     s.draft.creating = true;
     s.draft.error = None;
     let work = move || {
         let made = create(&path, &name, AGENT, &folder);
-        let listing = made.is_ok().then(|| list(&path));
-        (name, made, listing)
+        (name, made)
     };
     if let Err(message) = in_background(s, "sbx create", work, created) {
         s.draft.creating = false;
@@ -496,31 +545,32 @@ fn create(s: &mut State, _: &mut Tx) {
     }
 }
 
-/// What a Create came back with: the name it tried, whether `sbx create` made it, and the listing
-/// after it when it did.
-type Created = (String, Result<(), String>, Option<Result<Vec<Sandbox>, String>>);
+/// What a Create came back with: the name it tried, and whether `sbx create` made it.
+type Created = (String, Result<(), String>);
 
-/// A created sandbox closes the form and is selected in the new list. A failure keeps the form
-/// for another try, and lists again, so a sandbox made elsewhere under that name shows as taken.
-fn created(s: &mut State, (name, made, listing): Created, tx: &mut Tx) {
-    s.draft.creating = false;
+/// A created sandbox is listed: a listing starts now, newer than any still out, and its answer
+/// closes the form and selects the sandbox ([`finish_create`]). A failure keeps the form for
+/// another try, and lists again, so a sandbox made elsewhere under that name shows as taken.
+fn created(s: &mut State, (name, made): Created, tx: &mut Tx) {
     match made {
-        Ok(()) => {
-            s.draft.close();
-            s.selected = Some(name.clone());
-            // Listed after the create, so newer than any listing still out.
-            if let Some(answer) = listing {
-                let attempt = s.listings.next();
-                listed(s, (attempt, answer));
-            }
-            tx.scroll_into_view(name);
-        }
+        Ok(()) => s.created = Some(name),
         Err(message) => {
+            s.draft.creating = false;
             s.draft.error = Some(message);
             tx.focus("new-name", false);
-            start_list(s);
         }
     }
+    start_list(s);
+}
+
+/// After the listing that follows a create: closes the form and selects the new sandbox, returning
+/// its name to scroll to.
+fn finish_create(s: &mut State) -> Option<String> {
+    let name = s.created.take()?;
+    s.draft.creating = false;
+    s.draft.close();
+    s.selected = Some(name.clone());
+    Some(name)
 }
 
 /// The native folder picker, starting beside the folder already chosen, if any. Cancelling it
@@ -607,7 +657,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             new_sandbox::dialog(&s.draft, rows(s), s.openai == Account::Missing, &k, &mut layer,
                 new_sandbox::Actions { access: |s: &mut State| &mut s.draft, choose: choose_folder, create });
             match rows(s) {
-                [] => inventory::view(&s.inventory, &k, |s: &mut State, _: &mut Tx| start_list(s)),
+                [] => inventory::view(&s.inventory, &k, |s: &mut State, _: &mut Tx| refresh(s)),
                 rows => {
                     let sandbox = s.selected.as_deref().and_then(|name| rows.iter().find(|r| r.name == name));
                     let failed = |failed: &Option<(String, String)>| failed.as_ref().filter(|(name, _)| s.selected.as_ref() == Some(name)).map(|(_, why)| why.clone());
@@ -754,6 +804,8 @@ fn app_with(backend: Backend) -> rune::App<State> {
             open_failed: None,
             stopping: BTreeSet::new(),
             stop_failed: None,
+            rex_sessions: BTreeMap::new(),
+            created: None,
             scripts: session::scripts_dir(),
             open_in: OpenIn::saved(&prefs, rex.is_some()),
             prefs,
@@ -1397,13 +1449,20 @@ mod tests {
     fn a_slow_older_listing_never_replaces_a_newer_one() {
         static CALLS: AtomicUsize = AtomicUsize::new(0);
         static HOLD_FIRST_REFRESH: Mutex<()> = Mutex::new(());
+        static OLD_ANSWERED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         fn old_then_new(_: &Path) -> Result<Vec<Sandbox>, String> {
             let call = CALLS.fetch_add(1, Ordering::SeqCst);
             let named = |name: &str| Ok(vec![Sandbox { name: name.into(), ..Sandbox::default() }]);
             match call {
                 0 => named("at-launch"),
-                1 => { let _wait = HOLD_FIRST_REFRESH.lock().unwrap(); named("old") }
-                _ => named("new"),
+                1 => {
+                    drop(HOLD_FIRST_REFRESH.lock().unwrap());
+                    OLD_ANSWERED.store(true, Ordering::SeqCst);
+                    named("old")
+                }
+                2 => named("new"),
+                // A timed refresh after this would cover for a late answer that landed.
+                _ => Err("not now".into()),
             }
         }
 
@@ -1416,8 +1475,51 @@ mod tests {
         refresh_and_wait(&mut rt, |s| s.inventory.sandboxes()[0].name == "new");
 
         drop(hold);
-        for _ in 0..50 { std::thread::sleep(Duration::from_millis(2)); rt.frame(1.0 / 60.0); }
+        // The older answer is on its way once the listing returns; give it frames to land.
+        wait_until(&mut rt, |_| OLD_ANSWERED.load(Ordering::SeqCst));
         assert_eq!(rt.state.inventory.sandboxes()[0].name, "new", "the older answer arrived later and was dropped");
+    }
+
+    #[test]
+    fn only_the_latest_listing_lands_whatever_order_they_answer_in() {
+        let mut rt = runtime((900.0, 600.0));
+        rt.update(|s, _| {
+            let named = |name: &str| Ok(vec![Sandbox { name: name.into(), ..Sandbox::default() }]);
+            let (older, newer) = (s.listings.next(), s.listings.next());
+            assert!(listed(s, (newer, named("new"))));
+            assert!(!listed(s, (older, named("old"))), "dropped");
+        });
+        assert_eq!(rt.state.inventory.sandboxes()[0].name, "new");
+    }
+
+    #[test]
+    fn a_list_that_keeps_failing_looks_for_sbx_again() {
+        // sbx moved after launch: the path Pail found no longer runs.
+        static CHECKS: AtomicUsize = AtomicUsize::new(0);
+        fn check() -> Cli {
+            let path = if CHECKS.fetch_add(1, Ordering::SeqCst) == 0 { "/old/sbx" } else { "/new/sbx" };
+            Cli::Ready { path: path.into(), version: "v0.55.0".into() }
+        }
+        fn list(sbx: &Path) -> Result<Vec<Sandbox>, String> {
+            if sbx == Path::new("/old/sbx") { Err("Couldn't run /old/sbx: No such file or directory".into()) } else { Ok(samples()) }
+        }
+        let mut rt = launch_with((900.0, 600.0), Backend { check, list, ..offline() });
+        wait_until(&mut rt, |s| matches!(s.inventory, Inventory::Failed(_)));
+        click(&mut rt, "inventory-reload");
+        wait_until(&mut rt, loaded);
+        assert_eq!(rt.state.cli, Cli::Ready { path: "/new/sbx".into(), version: "v0.55.0".into() });
+        assert_eq!(rt.state.inventory.sandboxes().len(), samples().len());
+    }
+
+    #[test]
+    fn without_sbx_settings_says_the_account_needs_it() {
+        let mut rt = launch((900.0, 600.0), || Cli::Missing);
+        wait_for(&mut rt, |cli| *cli == Cli::Missing);
+        rt.update(open_settings);
+        settle(&mut rt);
+        click(&mut rt, "settings-nav-accounts");
+        assert_eq!(text_of(&rt, "account-status").as_deref(), Some("Needs sbx, which Pail can't find or run."));
+        assert!(rt.find("account-sign-in").is_none());
     }
 
     #[test]
@@ -1602,6 +1704,9 @@ mod tests {
         rt.update(create_from_menu_or_return);
         settle(&mut rt);
         assert!(rt.state.draft.creating);
+        rt.update(new_sandbox);
+        settle(&mut rt);
+        assert!(rt.state.draft.creating && rt.state.draft.name.text == "my-box", "⌘N doesn't replace the form while it creates");
 
         press(&mut rt, Key::Escape);
         click(&mut rt, "new-cancel");
@@ -1722,7 +1827,7 @@ mod tests {
         click(&mut rt, "detail-open");
         let script = dir.join("codex-pail.command");
         assert_eq!(opened_paths(&mut rt), std::slice::from_ref(&script), "a stopped sandbox");
-        assert!(std::fs::read_to_string(&script).unwrap().ends_with("cd /Users/dev/code/pail 2>/dev/null || cd\nexec /opt/homebrew/bin/sbx run --name codex-pail\n"));
+        assert!(std::fs::read_to_string(&script).unwrap().ends_with("cd -- /Users/dev/code/pail 2>/dev/null || cd\nexec /opt/homebrew/bin/sbx run --name codex-pail\n"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1881,30 +1986,74 @@ mod tests {
     }
 
     #[test]
-    fn stopping_closes_the_sandboxs_rex_session_but_a_failed_stop_doesnt() {
+    fn stopping_closes_the_rex_session_pail_opened_and_open_waits_for_it() {
         static CLOSED: Mutex<Vec<(PathBuf, String)>> = Mutex::new(Vec::new());
         static REFUSE: Mutex<bool> = Mutex::new(false);
-        fn close(rex: &Path, name: &str) -> Result<(), String> {
-            CLOSED.lock().unwrap().push((rex.to_owned(), name.into()));
+        static HOLD_CLOSE: Mutex<()> = Mutex::new(());
+        fn close(rex: &Path, session: &str) -> Result<(), String> {
+            let _wait = HOLD_CLOSE.lock().unwrap();
+            CLOSED.lock().unwrap().push((rex.to_owned(), session.into()));
             Ok(())
         }
         fn stop(_: &Path, _: &str) -> Result<(), String> {
             if *REFUSE.lock().unwrap() { Err("error: sandboxd is not running".into()) } else { Ok(()) }
         }
         fn rex() -> Option<Rex> { Some(Rex { app: "/Applications/Rex.app".into(), cli: "/Applications/Rex.app/rex".into() }) }
-        let mut rt = launch_with((900.0, 600.0), Backend { stop, find_rex: rex, close_rex_session: close, ..offline() });
+        fn list(_: &Path) -> Result<Vec<Sandbox>, String> { Ok(samples_with_running(&["opencode-website"])) }
+        let mut rt = launch_with((900.0, 600.0), Backend { list, stop, find_rex: rex, close_rex_session: close, ..offline() });
         wait_until(&mut rt, loaded);
+        let dir = scripts_dir(&mut rt, "stop-rex");
+        rt.update(|s, _| s.open_in = OpenIn::Terminal);
 
+        // Never opened in Rex by Pail: a session with its name isn't Pail's to close.
+        click(&mut rt, "detail-stop");
+        wait_until(&mut rt, |s| s.stopping.is_empty());
+        assert!(CLOSED.lock().unwrap().is_empty());
+
+        // Opened in Rex: Pail keeps the session's ID.
+        rt.update(|s, _| { s.rex_sessions.insert("opencode-website".into(), "session:mine".into()); });
+        click(&mut rt, "opencode-website");
         *REFUSE.lock().unwrap() = true;
         click(&mut rt, "detail-stop");
         wait_until(&mut rt, |s| s.stopping.is_empty() && s.stop_failed.is_some());
-        settle(&mut rt);
-        assert!(CLOSED.lock().unwrap().is_empty(), "still running, so its session stays");
+        assert!(CLOSED.lock().unwrap().is_empty(), "a failed stop leaves it running, and its session");
 
         *REFUSE.lock().unwrap() = false;
+        let hold = HOLD_CLOSE.lock().unwrap();
         click(&mut rt, "detail-stop");
-        wait_until(&mut rt, |_| !CLOSED.lock().unwrap().is_empty());
-        assert_eq!(*CLOSED.lock().unwrap(), [(PathBuf::from("/Applications/Rex.app/rex"), LONG_NAME.to_owned())]);
+        settle(&mut rt);
+        assert_eq!(text_of(&rt, "detail-stop/label").as_deref(), Some("Stopping…"), "still stopping while the session closes");
+        rt.update(open_session);
+        assert!(opened_paths(&mut rt).is_empty(), "Open can't add a tab to a session that's closing");
+        drop(hold);
+        wait_until(&mut rt, |s| s.stopping.is_empty());
+        assert_eq!(*CLOSED.lock().unwrap(), [(PathBuf::from("/Applications/Rex.app/rex"), "session:mine".to_owned())]);
+        assert!(!rt.state.rex_sessions.contains_key("opencode-website"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The samples, with `running` listed as running.
+    fn samples_with_running(running: &[&str]) -> Vec<Sandbox> {
+        samples().into_iter()
+            .map(|sb| if running.contains(&sb.name.as_str()) { Sandbox { status: "running".into(), ..sb } } else { sb })
+            .collect()
+    }
+
+    #[test]
+    fn opening_in_rex_keeps_the_session_for_stop() {
+        let dir = std::env::temp_dir().join(format!("pail test {}-rex-keeps", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cli = dir.join("rex");
+        std::fs::write(&cli, "#!/bin/sh\ncase \"$1\" in\n  ls) echo '{\"sessions\":[]}' ;;\n  new) echo '{\"session_id\":\"session:fresh\"}' ;;\n  client) echo '{\"clients\":[]}' ;;\nesac\n").unwrap();
+        std::fs::set_permissions(&cli, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let mut rt = runtime((900.0, 600.0));
+        let rex = Rex { app: dir.join("Rex.app"), cli };
+        rt.update(move |s, _| { s.rex = Some(rex.clone()); s.open_in = OpenIn::Rex; });
+        click(&mut rt, "detail-open");
+        assert_eq!(opened_paths(&mut rt), [dir.join("Rex.app")]);
+        assert_eq!(rt.state.rex_sessions.get(LONG_NAME).map(String::as_str), Some("session:fresh"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

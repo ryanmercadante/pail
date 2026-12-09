@@ -42,18 +42,18 @@ pub fn find() -> Option<Rex> {
     })
 }
 
-/// Runs `job` in its Rex session, from its folder.
-pub fn open(rex: &Path, job: &Job) -> Result<(), String> {
+/// Runs `job` in its Rex session, from its folder, and returns the session's ID.
+pub fn open(rex: &Path, job: &Job) -> Result<String, String> {
     open_with(rex, job, TIMEOUT)
 }
 
 /// `sandbox`'s agent, as [`open`] runs it.
 #[cfg(test)]
-fn agent_with(rex: &Path, sbx: &Path, sandbox: &Sandbox, timeout: Duration) -> Result<(), String> {
+fn agent_with(rex: &Path, sbx: &Path, sandbox: &Sandbox, timeout: Duration) -> Result<String, String> {
     open_with(rex, &Job::agent(sbx, sandbox), timeout)
 }
 
-fn open_with(rex: &Path, job: &Job, timeout: Duration) -> Result<(), String> {
+fn open_with(rex: &Path, job: &Job, timeout: Duration) -> Result<String, String> {
     let name = job.title.as_str();
     let cwd = folder(job.cwd.as_deref());
     let keep: &[&OsStr] = if job.keep_open { &["--keep-open".as_ref()] } else { &[] };
@@ -83,24 +83,24 @@ fn open_with(rex: &Path, job: &Job, timeout: Duration) -> Result<(), String> {
     // Rex's Remote Control setting decides whether it lets Pail switch to the session; when it
     // doesn't, the session waits in Rex's sidebar, so a refusal isn't an error.
     let _ = select(rex, &session, timeout);
-    Ok(())
+    Ok(session)
 }
 
-/// Ends the session named `name` once it has no tabs left, as happens when its sandbox stops and
-/// the agents in it exit. A session still showing something, such as a shell opened beside the
-/// agent, stays, and so does one whose tabs don't close within [`CLOSING`].
-pub fn close_if_empty(rex: &Path, name: &str) -> Result<(), String> {
-    close_with(rex, name, TIMEOUT, CLOSING)
+/// Ends `session`, one [`open`] made or added to, once it has no tabs left, as happens when its
+/// sandbox stops and the agents in it exit. A session still showing something, such as a shell
+/// opened beside the agent, stays, and so does one whose tabs don't close within [`CLOSING`].
+pub fn close_if_empty(rex: &Path, session: &str) -> Result<(), String> {
+    close_with(rex, session, TIMEOUT, CLOSING)
 }
 
-fn close_with(rex: &Path, name: &str, timeout: Duration, closing: Duration) -> Result<(), String> {
-    let Some(session) = sessions(rex, timeout)?.into_iter().find(|s| s.label == name) else { return Ok(()) };
+fn close_with(rex: &Path, session: &str, timeout: Duration, closing: Duration) -> Result<(), String> {
     let until = Instant::now() + closing;
-    while tabs(rex, &session.session_id, timeout)? > 0 {
+    // The last count comes right before the kill.
+    while tabs(rex, session, timeout)? > 0 {
         if Instant::now() >= until { return Ok(()) }
         std::thread::sleep(Duration::from_millis(100));
     }
-    call(rex, &["kill", &session.session_id], timeout).map(drop)
+    call(rex, &["kill", session], timeout).map(drop)
 }
 
 /// How many tabs (Rex's windows) `session` has.
@@ -232,7 +232,7 @@ esac
         let work = fake.dir.join("My Website");
         std::fs::create_dir_all(&work).unwrap();
         let sbx = Path::new("/opt/homebrew/bin/sbx");
-        assert_eq!(agent_with(&fake.cli(), sbx, &sandbox("codex-my-website", &work), TIMEOUT), Ok(()));
+        assert_eq!(agent_with(&fake.cli(), sbx, &sandbox("codex-my-website", &work), TIMEOUT), Ok("session:new".into()));
         assert_eq!(fake.calls(), [
             "ls|--json|".to_owned(),
             format!("new|--cwd|{}|--window|codex-my-website|--json|codex-my-website|--|/opt/homebrew/bin/sbx|run|--name|codex-my-website|", work.display()),
@@ -245,7 +245,7 @@ esac
     fn a_later_open_adds_a_tab_to_its_session() {
         let fake = Fake::new("again", r#"{"sessions":[{"session_id":"session:other","label":"shy-forest"},{"session_id":"session:mine","label":"codex-pail"}]}"#, false);
         let work = fake.dir.clone();
-        assert_eq!(agent_with(&fake.cli(), Path::new("/opt/sbx"), &sandbox("codex-pail", &work), TIMEOUT), Ok(()));
+        assert_eq!(agent_with(&fake.cli(), Path::new("/opt/sbx"), &sandbox("codex-pail", &work), TIMEOUT), Ok("session:mine".into()));
         assert_eq!(fake.calls()[1], format!("window|new|--session|session:mine|--cwd|{}|codex-pail|--|/opt/sbx|run|--name|codex-pail|", work.display()));
         assert_eq!(fake.calls()[3], "--client|client:app|do|session.select|session_id=session:mine|");
     }
@@ -255,7 +255,7 @@ esac
         let fake = Fake::new("keep", NO_SESSIONS, false);
         let job = Job { title: "Sign in to OpenAI".into(), purpose: "sign in".into(), cwd: None,
             argv: vec!["/opt/sbx".into(), "secret".into(), "set".into(), "openai".into(), "--oauth".into()], keep_open: true };
-        assert_eq!(open_with(&fake.cli(), &job, TIMEOUT), Ok(()));
+        assert_eq!(open_with(&fake.cli(), &job, TIMEOUT), Ok("session:new".into()));
         let home = std::env::var("HOME").unwrap();
         assert_eq!(fake.calls()[1], format!("new|--cwd|{home}|--window|Sign in to OpenAI|--json|--keep-open|Sign in to OpenAI|--|/opt/sbx|secret|set|openai|--oauth|"));
     }
@@ -263,7 +263,7 @@ esac
     #[test]
     fn a_refused_switch_still_opens_the_session() {
         let fake = Fake::new("no-remote", NO_SESSIONS, true);
-        assert_eq!(agent_with(&fake.cli(), Path::new("/opt/sbx"), &sandbox("codex-pail", &fake.dir), TIMEOUT), Ok(()));
+        assert_eq!(agent_with(&fake.cli(), Path::new("/opt/sbx"), &sandbox("codex-pail", &fake.dir), TIMEOUT), Ok("session:new".into()));
         assert_eq!(fake.calls().len(), 4);
     }
 
@@ -289,30 +289,21 @@ esac
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    const MINE: &str = r#"{"sessions":[{"session_id":"session:other","label":"shy-forest"},{"session_id":"session:mine","label":"codex-pail"}]}"#;
-
     #[test]
     fn a_stopped_sandboxs_session_closes_once_its_tabs_have() {
-        let fake = Fake::new("close", MINE, false);
+        let fake = Fake::new("close", NO_SESSIONS, false);
         fake.tabs_for(2);
-        assert_eq!(close_with(&fake.cli(), "codex-pail", TIMEOUT, Duration::from_secs(5)), Ok(()));
+        assert_eq!(close_with(&fake.cli(), "session:mine", TIMEOUT, Duration::from_secs(5)), Ok(()));
         let ls = "window|ls|--session|session:mine|--json|";
-        assert_eq!(fake.calls(), ["ls|--json|", ls, ls, ls, "kill|session:mine|"], "waits for its tabs to close");
+        assert_eq!(fake.calls(), [ls, ls, ls, "kill|session:mine|"], "waits for its tabs to close, by the session's ID");
     }
 
     #[test]
     fn a_session_with_a_tab_still_open_stays() {
-        let fake = Fake::new("keep-tab", MINE, false);
+        let fake = Fake::new("keep-tab", NO_SESSIONS, false);
         fake.tabs_for(1000);
-        assert_eq!(close_with(&fake.cli(), "codex-pail", TIMEOUT, Duration::from_millis(300)), Ok(()));
+        assert_eq!(close_with(&fake.cli(), "session:mine", TIMEOUT, Duration::from_millis(300)), Ok(()));
         assert!(!fake.calls().iter().any(|c| c.starts_with("kill")), "{:?}", fake.calls());
-    }
-
-    #[test]
-    fn no_session_for_the_sandbox_leaves_rex_alone() {
-        let fake = Fake::new("no-session", NO_SESSIONS, false);
-        assert_eq!(close_with(&fake.cli(), "codex-pail", TIMEOUT, Duration::from_secs(1)), Ok(()));
-        assert_eq!(fake.calls(), ["ls|--json|"]);
     }
 
     #[test]

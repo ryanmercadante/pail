@@ -13,6 +13,8 @@ use crate::settings;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Account {
     Checking,
+    /// sbx is missing or doesn't work, so there's no asking it.
+    NoCli,
     /// None stored: Codex starts signed out.
     Missing,
     /// Stored, with sbx's name for its kind (`service` for an API key).
@@ -37,6 +39,7 @@ impl Account {
     fn describe(&self) -> String {
         match self {
             Account::Checking => "Checking…".into(),
+            Account::NoCli => "Needs sbx, which Pail can't find or run.".into(),
             Account::Missing => "Not set up. Codex starts signed out.".into(),
             Account::Stored(kind) if kind == "service" => "API key saved".into(),
             Account::Stored(kind) if kind.to_ascii_lowercase().contains("oauth") => "Signed in with ChatGPT".into(),
@@ -94,7 +97,7 @@ pub fn section<S: 'static>(a: Section<S>, k: &Kit) -> El {
     } else {
         match a.account {
             Account::Stored(_) => row().child(Button::new("Remove").variant(ButtonVariant::Neutral).on_press_tx(a.remove).build(k).key("account-remove")),
-            Account::Checking => row(),
+            Account::Checking | Account::NoCli => row(),
             Account::Missing | Account::Failed(_) => col().gap(6.0).items_end()
                 .child(Button::new("Sign in with ChatGPT").help(format!("Runs sbx secret set openai --oauth in {}", a.app))
                     .on_press_tx(a.sign_in).build(k).key("account-sign-in"))
