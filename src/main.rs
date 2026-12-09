@@ -12,10 +12,12 @@ mod new_sandbox;
 mod notice;
 mod sandbox;
 mod sbx;
+mod session;
 mod setup;
+mod shell;
 mod status;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use rune::machine::{Attempt, Seq};
 use rune::{AppHandle, AppSpec, Chrome, Cx, El, FileDialogOptions, Icon, Key, KeyEvent, MenuItem, Mods, Tx, WakeKey, col, row, text};
@@ -43,6 +45,13 @@ const MIN_WINDOW: (f32, f32) = (SIDEBAR_MAX + DETAIL_MIN + INSET, 400.0);
 const POLL_FRONT: f64 = 5.0;
 const POLL_BEHIND: f64 = 30.0;
 const POLL_WAKE: WakeKey = WakeKey::new(1);
+
+/// How long Open in Terminal stays disabled after a press, so a double-click opens one window.
+const OPEN_COOLDOWN: f64 = 2.0;
+const OPEN_WAKE: WakeKey = WakeKey::new(2);
+/// How soon after opening the list refreshes, to show a stopped sandbox starting, since Pail is
+/// then behind Terminal and refreshing slowly.
+const OPEN_REFRESH: f64 = 3.0;
 
 /// New Sandbox's icon: a pencil over an open square, as compose buttons draw it.
 static NEW_ICON: Icon = Icon {
@@ -81,6 +90,12 @@ struct State {
     next_poll: f64,
     /// Why refreshing a list already showing failed. The list stays up meanwhile.
     refresh_failed: Option<String>,
+    /// Open in Terminal was just pressed: disabled until this time on the window's clock.
+    opening_until: Option<f64>,
+    /// The sandbox the last Open in Terminal failed for, and why.
+    open_failed: Option<(String, String)>,
+    /// Where Open in Terminal writes its scripts.
+    scripts: PathBuf,
     /// The New Sandbox form, shown as a dialog while open.
     draft: Draft,
     backend: Backend,
@@ -174,14 +189,16 @@ fn listed(s: &mut State, (attempt, answer): (Attempt, Result<Vec<Sandbox>, Strin
 /// Refreshes the list on a timer, also while Pail is behind other windows, so changes made in
 /// Terminal or by `sbx` itself (such as a new sandbox stopping) show up on their own.
 fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
-    if !matches!(s.cli, Cli::Ready { .. }) { return false }
+    let reopened = s.opening_until.is_some_and(|until| clock >= until);
+    if reopened { s.opening_until = None }
+    if !matches!(s.cli, Cli::Ready { .. }) { return reopened }
     let due = clock >= s.next_poll;
     if due {
         s.next_poll = clock + if s.focused { POLL_FRONT } else { POLL_BEHIND };
         if !s.listing { start_list(s) }
     }
     tx.wake_after_key(POLL_WAKE, std::time::Duration::from_secs_f64(s.next_poll - clock));
-    due
+    due || reopened
 }
 
 /// The window coming to the front refreshes at once, then often; going behind slows refreshing
@@ -191,6 +208,35 @@ fn focus_changed(s: &mut State, focused: bool, tx: &mut Tx) {
     if focused {
         refresh(s);
         s.next_poll = tx.clock() + POLL_FRONT;
+    }
+}
+
+/// Open in Terminal: writes the selected sandbox's script off the UI thread, then opens it.
+/// Pressing again within [`OPEN_COOLDOWN`] seconds does nothing.
+fn open_session(s: &mut State, tx: &mut Tx) {
+    let Cli::Ready { path, .. } = &s.cli else { return };
+    let Some(sandbox) = s.selected.as_deref().and_then(|name| rows(s).iter().find(|r| r.name == name)) else { return };
+    if s.opening_until.is_some() { return }
+    let (sbx, sandbox, dir) = (path.clone(), sandbox.clone(), s.scripts.clone());
+    let name = sandbox.name.clone();
+    let until = tx.clock() + OPEN_COOLDOWN;
+    s.opening_until = Some(until);
+    s.open_failed = None;
+    tx.wake_after_key(OPEN_WAKE, std::time::Duration::from_secs_f64(OPEN_COOLDOWN));
+    let work = move || {
+        let written = session::write(&dir, &sbx, &sandbox).map_err(|e| format!("Couldn't write the script for Terminal: {e}"));
+        (sandbox.name, written)
+    };
+    if let Err(message) = in_background(s, "open session", work, opened) {
+        s.open_failed = Some((name, message));
+    }
+}
+
+fn opened(s: &mut State, (name, script): (String, Result<PathBuf, String>), tx: &mut Tx) {
+    let opened = script.and_then(|path| tx.open_path(&path).map_err(|e| format!("Couldn't open Terminal: {e:?}")));
+    match opened {
+        Ok(()) => s.next_poll = s.next_poll.min(tx.clock() + OPEN_REFRESH),
+        Err(message) => s.open_failed = Some((name, message)),
     }
 }
 
@@ -329,7 +375,12 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                 new_sandbox::Actions { access: |s: &mut State| &mut s.draft, choose: choose_folder, create });
             match rows(s) {
                 [] => inventory::view(&s.inventory, &k, |s: &mut State, _: &mut Tx| start_list(s)),
-                rows => detail::view(s.selected.as_deref().and_then(|name| rows.iter().find(|r| r.name == name)), &k),
+                rows => detail::view(s.selected.as_deref().and_then(|name| rows.iter().find(|r| r.name == name)), &k,
+                    detail::Open {
+                        opening: s.opening_until.is_some(),
+                        error: s.open_failed.as_ref().filter(|(name, _)| s.selected.as_ref() == Some(name)).map(|(_, why)| why.clone()),
+                        press: open_session,
+                    }),
             }
         }
         cli => setup::view(cli, &k, |s: &mut State, _: &mut Tx| start_check(s)),
@@ -395,6 +446,9 @@ fn app_with(backend: Backend) -> rune::App<State> {
         focused: true,
         next_poll: 0.0,
         refresh_failed: None,
+        opening_until: None,
+        open_failed: None,
+        scripts: session::scripts_dir(),
         draft: Draft::default(),
         backend,
         handle,
@@ -404,6 +458,8 @@ fn app_with(backend: Backend) -> rune::App<State> {
     .on_focus(focus_changed)
     .menu_item(MenuItem::new("New Sandbox…", new_sandbox).id("new-sandbox").menu("File")
         .key_equivalent("cmd+n".parse().expect("a valid shortcut")))
+    .menu_item(MenuItem::new("Open in Terminal", open_session).id("open-session").menu("File")
+        .key_equivalent("cmd+o".parse().expect("a valid shortcut")))
     .menu_item(MenuItem::new("Refresh", |s, _| refresh(s)).id("refresh").menu("View")
         .key_equivalent("cmd+r".parse().expect("a valid shortcut")))
 }
@@ -1286,6 +1342,131 @@ mod tests {
         click(&mut rt, "new-create");
         assert_eq!(CALLS.load(Ordering::SeqCst), 0);
         assert!(rt.state.draft.is_open() && !rt.state.draft.creating);
+    }
+
+    /// A fresh folder for Open in Terminal's scripts, named for `test`, with a space in it.
+    fn scripts_dir(rt: &mut Runtime<State>, test: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("pail test {}-{test}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        rt.update(|s, _| s.scripts = dir.clone());
+        dir
+    }
+
+    /// Runs frames until Open in Terminal's background write has asked macOS to open something,
+    /// or failed, and returns what it asked to open.
+    fn opened_paths(rt: &mut Runtime<State>) -> Vec<PathBuf> {
+        let start = std::time::Instant::now();
+        let mut paths = Vec::new();
+        while paths.is_empty() && rt.state.open_failed.is_none() && start.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(2));
+            rt.frame(1.0 / 60.0);
+            paths.extend(rt.take_path_requests().into_iter().map(|r| { assert_eq!(r.action, rune::PathAction::Open); r.path }));
+        }
+        settle(rt);
+        paths.extend(rt.take_path_requests().into_iter().map(|r| r.path));
+        paths
+    }
+
+    #[test]
+    fn open_in_terminal_runs_sbx_for_the_selected_sandbox() {
+        let mut rt = runtime((900.0, 600.0));
+        let dir = scripts_dir(&mut rt, "open");
+        let sbx = Path::new("/opt/homebrew/bin/sbx");
+
+        click(&mut rt, "detail-open");
+        let script = dir.join(format!("{LONG_NAME}.command"));
+        assert_eq!(opened_paths(&mut rt), std::slice::from_ref(&script), "a running sandbox");
+        assert_eq!(std::fs::read_to_string(&script).unwrap(), session::script(sbx, &samples()[0]));
+
+        // A stopped one, which sbx run starts.
+        let later = clock(&mut rt) + OPEN_COOLDOWN;
+        step_to(&mut rt, later);
+        click(&mut rt, "codex-pail");
+        click(&mut rt, "detail-open");
+        let script = dir.join("codex-pail.command");
+        assert_eq!(opened_paths(&mut rt), std::slice::from_ref(&script), "a stopped sandbox");
+        assert!(std::fs::read_to_string(&script).unwrap().ends_with("cd /Users/dev/code/pail 2>/dev/null || cd\nexec /opt/homebrew/bin/sbx run --name codex-pail\n"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn opening_lists_again_soon_though_pail_is_behind_terminal() {
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        fn counted(_: &Path) -> Result<Vec<Sandbox>, String> {
+            CALLS.fetch_add(1, Ordering::SeqCst);
+            Ok(samples())
+        }
+        let mut rt = launch_with((900.0, 600.0), Backend { check: sample_ready, list: counted, create: create_ok });
+        wait_until(&mut rt, loaded);
+        let dir = scripts_dir(&mut rt, "open-refresh");
+        // Behind other windows, after the refresh already due, the next is 30 s off.
+        rt.window_focus(false);
+        let due = rt.state.next_poll;
+        step_to(&mut rt, due + 0.1);
+        wait_until(&mut rt, |s| !s.listing);
+
+        rt.update(open_session);
+        assert_eq!(opened_paths(&mut rt).len(), 1);
+        let (before, opened_at) = (CALLS.load(Ordering::SeqCst), clock(&mut rt));
+        assert!(rt.state.next_poll - opened_at < POLL_BEHIND / 2.0, "the next refresh moved up");
+        step_to(&mut rt, opened_at + OPEN_REFRESH + 0.1);
+        wait_until(&mut rt, |s| !s.listing);
+        assert_eq!(CALLS.load(Ordering::SeqCst), before + 1, "listed again within {OPEN_REFRESH} s, not {POLL_BEHIND}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_double_click_opens_one_terminal_window() {
+        let mut rt = runtime((900.0, 600.0));
+        let dir = scripts_dir(&mut rt, "open-twice");
+        // Two presses a frame apart, then ⌘O.
+        let (x, y) = rt.find("detail-open").unwrap();
+        for _ in 0..2 {
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(1.0 / 60.0);
+        }
+        rt.update(open_session);
+        settle(&mut rt);
+        assert!(rt.state.opening_until.is_some());
+        assert_eq!(text_of(&rt, "detail-open/label").as_deref(), Some("Opening…"));
+        assert_eq!(opened_paths(&mut rt).len(), 1);
+
+        let later = clock(&mut rt) + OPEN_COOLDOWN + 0.1;
+        step_to(&mut rt, later);
+        settle(&mut rt);
+        assert_eq!(text_of(&rt, "detail-open/label").as_deref(), Some("Open in Terminal"), "ready again after a moment");
+        click(&mut rt, "detail-open");
+        assert_eq!(opened_paths(&mut rt).len(), 1, "a later press opens another window");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_script_that_cant_be_written_says_so_on_its_sandbox() {
+        let mut rt = runtime((900.0, 600.0));
+        let dir = scripts_dir(&mut rt, "open-blocked");
+        // A file where the folder should be.
+        std::fs::write(&dir, "").unwrap();
+        click(&mut rt, "detail-open");
+        assert!(opened_paths(&mut rt).is_empty());
+        let shown = text_of(&rt, "detail-open-error").unwrap_or_default();
+        assert!(shown.starts_with("Couldn't write the script for Terminal:"), "{shown}");
+
+        click(&mut rt, "codex-pail");
+        assert!(rt.find("detail-open-error").is_none(), "only on the sandbox it failed for");
+        click(&mut rt, LONG_NAME);
+        assert!(rt.find("detail-open-error").is_some());
+        let _ = std::fs::remove_file(&dir);
+    }
+
+    #[test]
+    fn open_in_terminal_needs_a_selected_sandbox() {
+        let mut rt = runtime((900.0, 600.0));
+        let dir = scripts_dir(&mut rt, "open-none");
+        rt.update(|s, _| s.selected = None);
+        rt.update(open_session);
+        assert!(opened_paths(&mut rt).is_empty());
+        assert!(!dir.exists(), "nothing written");
     }
 
     #[test]

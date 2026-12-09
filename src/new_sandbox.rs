@@ -7,6 +7,7 @@ use rune::{El, Key, KeyEvent, Mods, TextEdit, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, Callout, Dialog, Field, Kit, Loader, TextInput};
 
 use crate::sandbox::Sandbox;
+use crate::shell::quoted;
 
 /// Every new sandbox runs Codex for now.
 pub const AGENT: &str = "codex";
@@ -102,11 +103,6 @@ pub fn name_problem(name: &str, taken: &[Sandbox]) -> Option<String> {
 /// argument separately, never through a shell.
 pub fn command(name: &str, folder: &Path) -> String {
     format!("sbx create --name {} {AGENT} {}", quoted(name), quoted(&folder.to_string_lossy()))
-}
-
-fn quoted(arg: &str) -> String {
-    let plain = !arg.is_empty() && arg.chars().all(|c| c.is_ascii_alphanumeric() || "-_./:@%+=,~".contains(c));
-    if plain { arg.to_owned() } else { format!("'{}'", arg.replace('\'', r"'\''")) }
 }
 
 /// What the form does, in the app's state.
