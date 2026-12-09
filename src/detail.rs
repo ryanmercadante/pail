@@ -22,6 +22,8 @@ pub struct Stop<S> {
     pub stopping: bool,
     pub error: Option<String>,
     pub press: fn(&mut S, &mut Tx),
+    /// Remove…, for a stopped sandbox: asks to confirm.
+    pub remove: fn(&mut S, &mut Tx),
 }
 
 pub fn view<S: 'static>(sandbox: Option<&Sandbox>, k: &Kit, open: Open<S>, stop: Stop<S>) -> El {
@@ -47,11 +49,13 @@ pub fn view<S: 'static>(sandbox: Option<&Sandbox>, k: &Kit, open: Open<S>, stop:
     } else {
         Button::new(format!("Open in {}", open.app)).help(format!("Runs sbx run --name {} in {} (⌘O)", s.name, open.app)).on_press_tx(open.press)
     };
-    // Only a running sandbox has anything to stop.
+    // Only a running sandbox has anything to stop, and only a stopped one can be removed.
     let stop_button = if stop.stopping {
-        Some(Button::new("Stopping…").variant(ButtonVariant::Loading))
+        Some(Button::new("Stopping…").variant(ButtonVariant::Loading).build(k).key("detail-stop"))
     } else if s.status == "running" {
-        Some(Button::new("Stop").help(format!("Runs sbx stop {}, which ends its open sessions. Open starts it again.", s.name)).on_press_tx(stop.press))
+        Some(Button::new("Stop").help(format!("Runs sbx stop {}, which ends its open sessions. Open starts it again.", s.name)).on_press_tx(stop.press).build(k).key("detail-stop"))
+    } else if s.status == "stopped" {
+        Some(Button::new("Remove…").help(format!("Asks before running sbx rm {}. Its workspace files stay.", s.name)).on_press_tx(stop.remove).build(k).key("detail-remove"))
     } else {
         None
     };
@@ -61,7 +65,7 @@ pub fn view<S: 'static>(sandbox: Option<&Sandbox>, k: &Kit, open: Open<S>, stop:
                 .child(text(s.name.clone()).key("detail-name").font(title).color(k.c.text_base).wrap())
                 .child(row().child(status::badge(if stop.stopping { "stopping" } else { &s.status }, k))))
             .child(row().gap(8.0)
-                .children(stop_button.map(|b| b.build(k).key("detail-stop")))
+                .children(stop_button)
                 .child(button.build(k).key("detail-open"))))
         .children(open.error.map(|message| error(k, "detail-open-error", message)))
         .children(stop.error.map(|message| error(k, "detail-stop-error", message)))

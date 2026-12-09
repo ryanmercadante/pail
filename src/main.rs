@@ -12,6 +12,7 @@ mod inventory;
 mod new_sandbox;
 mod notice;
 mod process;
+mod remove;
 mod rex;
 mod sandbox;
 mod sbx;
@@ -85,6 +86,8 @@ struct Backend {
     create: fn(&Path, &str, &str, &Path) -> Result<(), String>,
     /// `sbx stop`.
     stop: fn(&Path, &str) -> Result<(), String>,
+    /// `sbx rm`.
+    remove: fn(&Path, &str) -> Result<(), String>,
     /// How the OpenAI account every sandbox uses is stored, if it is.
     openai: fn(&Path) -> Result<Option<String>, String>,
     /// Saves an OpenAI API key for every sandbox.
@@ -104,6 +107,7 @@ const SBX: Backend = Backend {
     list: sbx::list,
     create: sbx::create,
     stop: sbx::stop,
+    remove: sbx::remove,
     openai: sbx::openai_account,
     save_key: sbx::save_openai_key,
     remove_account: sbx::remove_openai_account,
@@ -142,6 +146,8 @@ struct State {
     /// The Rex session each sandbox's agent was opened in since launch, by sandbox name. Stop closes
     /// only these: a session Pail didn't open, though it has the sandbox's name, isn't Pail's.
     rex_sessions: BTreeMap<String, String>,
+    /// Remove's confirmation, while it's up.
+    removal: Option<remove::Removal>,
     /// A sandbox `sbx create` just made. The form stays up until a listing started after the create
     /// answers, then it's selected.
     created: Option<String>,
@@ -389,7 +395,8 @@ fn selected(s: &State) -> Option<&Sandbox> {
 fn open_session(s: &mut State, tx: &mut Tx) {
     let Cli::Ready { path, .. } = &s.cli else { return };
     let Some(sandbox) = selected(s) else { return };
-    if s.stopping.contains(&sandbox.name) { return }
+    // Not while it stops, or while Remove asks about it: ⌘O comes from the menu bar, past dialogs.
+    if s.stopping.contains(&sandbox.name) || s.removal.is_some() { return }
     let job = session::Job::agent(path, sandbox);
     launch(s, job, tx);
 }
@@ -487,9 +494,57 @@ fn stopped(s: &mut State, (name, stopped): Stopped, _: &mut Tx) {
     start_list(s);
 }
 
+/// Remove…: asks to confirm removing the selected sandbox, when it's stopped. Not over another
+/// dialog.
+fn ask_remove(s: &mut State, tx: &mut Tx) {
+    if !matches!(s.cli, Cli::Ready { .. }) || s.draft.is_open() || s.settings_open || s.removal.is_some() { return }
+    let Some(sandbox) = selected(s).filter(|sb| sb.status == "stopped") else { return };
+    s.removal = Some(remove::Removal::new(sandbox));
+    tx.focus("remove-name", false);
+}
+
+/// Cancel, Esc or a click outside, except while `sbx rm` runs.
+fn cancel_remove(s: &mut State) {
+    if s.removal.as_ref().is_some_and(|r| !r.removing) { s.removal = None }
+}
+
+/// Remove, once the sandbox's name is typed: runs `sbx rm` for it. Pressing again while it runs
+/// does nothing.
+fn remove_sandbox(s: &mut State, _: &mut Tx) {
+    let Cli::Ready { path, .. } = &s.cli else { return };
+    let (remove, path) = (s.backend.remove, path.clone());
+    let Some(removal) = s.removal.as_mut().filter(|r| r.confirmed()) else { return };
+    removal.removing = true;
+    removal.error = None;
+    let name = removal.name.clone();
+    if let Err(message) = in_background(s, "sbx rm", move || { let removed = remove(&path, &name); (name, removed) }, removed)
+        && let Some(removal) = s.removal.as_mut() {
+        removal.removing = false;
+        removal.error = Some(message);
+    }
+}
+
+/// A removed sandbox leaves the list at once, as sbx just said, and the dialog closes. A failure
+/// keeps the dialog, saying why. Either way the list refreshes, newer than any listing still out.
+fn removed(s: &mut State, (name, removed): (String, Result<(), String>), _: &mut Tx) {
+    match removed {
+        Ok(()) => {
+            s.removal = None;
+            s.rex_sessions.remove(&name);
+            if let Inventory::Loaded(list) = &mut s.inventory { list.retain(|sb| sb.name != name) }
+            if s.selected.as_deref() == Some(name.as_str()) { s.selected = None }
+        }
+        Err(message) => if let Some(removal) = s.removal.as_mut() {
+            removal.removing = false;
+            removal.error = Some(message);
+        },
+    }
+    start_list(s);
+}
+
 /// Settings… (⌘,), and the button in the sidebar's footer. Not over the New Sandbox form.
 fn open_settings(s: &mut State, _: &mut Tx) {
-    if s.draft.is_open() { return }
+    if s.draft.is_open() || s.removal.is_some() { return }
     s.settings_open = true;
     start_account_check(s);
 }
@@ -521,7 +576,7 @@ fn pick_open_in(s: &mut State, choice: OpenIn) {
 /// New Sandbox: opens the form, with the name field focused. Not again while it's open: ⌘N comes
 /// from the menu bar, past the dialog, and a new form would lose track of a create under way.
 fn new_sandbox(s: &mut State, tx: &mut Tx) {
-    if !matches!(s.cli, Cli::Ready { .. }) || s.settings_open || s.draft.is_open() { return }
+    if !matches!(s.cli, Cli::Ready { .. }) || s.settings_open || s.draft.is_open() || s.removal.is_some() { return }
     s.draft.open();
     tx.focus("new-name", false);
 }
@@ -607,7 +662,7 @@ fn step_selection(s: &mut State, by: isize, tx: &mut Tx) -> bool {
 /// While the list has focus it moves the selection itself; this covers the arrows before
 /// anything has focus, such as right after launch.
 fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if ev.mods != Mods::default() || s.settings_open { return false }
+    if ev.mods != Mods::default() || s.settings_open || s.removal.is_some() { return false }
     // Esc closes the form, also from its name field.
     if s.draft.is_open() {
         // Not while creating: `Draft::close` waits for `sbx create`.
@@ -654,6 +709,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                         .child(text(format!("sbx {version}")).key("cli-version").font(k.ty.small).color(k.c.text_faint)))
                     .child(IconButton::new(&SETTINGS_ICON).variant(IconButtonVariant::Ghost).label("Settings").help("Settings (⌘,)")
                         .on_press_tx(open_settings).build(&k).key("settings-button")));
+            if let Some(removal) = &s.removal {
+                remove::dialog(removal, &k, &mut layer, remove::Actions { access: |s: &mut State| s.removal.as_mut(), cancel: cancel_remove, remove: remove_sandbox });
+            }
             new_sandbox::dialog(&s.draft, rows(s), s.openai == Account::Missing, &k, &mut layer,
                 new_sandbox::Actions { access: |s: &mut State| &mut s.draft, choose: choose_folder, create });
             match rows(s) {
@@ -663,7 +721,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                     let failed = |failed: &Option<(String, String)>| failed.as_ref().filter(|(name, _)| s.selected.as_ref() == Some(name)).map(|(_, why)| why.clone());
                     detail::view(sandbox, &k,
                         detail::Open { app: open_in(s).label(), opening: s.opening_until.is_some(), error: failed(&s.open_failed), press: open_session },
-                        detail::Stop { stopping: sandbox.is_some_and(|sb| s.stopping.contains(&sb.name)), error: failed(&s.stop_failed), press: stop_sandbox })
+                        detail::Stop { stopping: sandbox.is_some_and(|sb| s.stopping.contains(&sb.name)), error: failed(&s.stop_failed), press: stop_sandbox, remove: ask_remove })
                 }
             }
         }
@@ -770,6 +828,23 @@ fn app_with(backend: Backend) -> rune::App<State> {
             }),
             ("stopping", |s| { sample_scene(s, None); s.stopping.insert(sandbox::samples()[0].name.clone()); }),
             ("stop-failed", |s| { sample_scene(s, None); s.stop_failed = Some((sandbox::samples()[0].name.clone(), "error: sandboxd is not running\n  try: sbx daemon start".into())); }),
+            ("remove", |s| {
+                sample_scene(s, Some("codex-pail"));
+                s.removal = Some(remove::Removal::new(&sandbox::samples()[1]));
+            }),
+            ("remove-typed", |s| {
+                sample_scene(s, Some("codex-pail"));
+                let mut removal = remove::Removal::new(&sandbox::samples()[1]);
+                removal.typed = TextEdit::new("codex-pail");
+                s.removal = Some(removal);
+            }),
+            ("remove-failed", |s| {
+                sample_scene(s, Some("codex-pail"));
+                let mut removal = remove::Removal::new(&sandbox::samples()[1]);
+                removal.typed = TextEdit::new("codex-pail");
+                removal.error = Some("error: sandboxd is not running\n  try: sbx daemon start".into());
+                s.removal = Some(removal);
+            }),
             ("new-sandbox-signed-out", |s| { sample_scene(s, None); s.openai = Account::Missing; s.draft.open(); s.draft.choose("/Users/dev/code/site".into()) }),
             ("cli-missing", |s| s.cli = Cli::Missing),
             ("cli-failed", |s| s.cli = Cli::Failed { message: "error: sandboxd is not running\nRun `sbx daemon start` and try again.".into() }),
@@ -806,6 +881,7 @@ fn app_with(backend: Backend) -> rune::App<State> {
             stop_failed: None,
             rex_sessions: BTreeMap::new(),
             created: None,
+            removal: None,
             scripts: session::scripts_dir(),
             open_in: OpenIn::saved(&prefs, rex.is_some()),
             prefs,
@@ -833,6 +909,8 @@ fn app_with(backend: Backend) -> rune::App<State> {
     .menu_item(MenuItem::new("Open Session", open_session).id("open-session").menu("File")
         .key_equivalent("cmd+o".parse().expect("a valid shortcut")))
     .menu_item(MenuItem::new("Stop Sandbox", stop_sandbox).id("stop-sandbox").menu("File"))
+    // No ⌘⌫: as a menu shortcut it would take ⌘⌫ from text fields, this dialog's included.
+    .menu_item(MenuItem::new("Remove Sandbox…", ask_remove).id("remove-sandbox").menu("File"))
     .menu_item(MenuItem::new("Refresh", |s, _| refresh(s)).id("refresh").menu("View")
         .key_equivalent("cmd+r".parse().expect("a valid shortcut")))
 }
@@ -878,6 +956,7 @@ mod tests {
             list: list_samples,
             create: create_ok,
             stop: |_, _| Ok(()),
+            remove: |_, _| Ok(()),
             openai: |_| Ok(None),
             save_key: |_, _| Ok(()),
             remove_account: |_| Ok(()),
@@ -2100,6 +2179,163 @@ mod tests {
         rt.update(stop_sandbox);
         settle(&mut rt);
         assert_eq!(CALLS.load(Ordering::SeqCst), 0, "the menu does nothing either");
+    }
+
+    /// Opens Remove's confirmation for `name`, which the samples list as stopped.
+    fn ask_to_remove(rt: &mut Runtime<State>, name: &str) {
+        click(rt, name);
+        click(rt, "detail-remove");
+        assert_eq!(rt.state.removal.as_ref().map(|r| r.name.as_str()), Some(name));
+        assert_eq!(text_of(rt, "remove-title").as_deref(), Some(name));
+    }
+
+    #[test]
+    fn remove_asks_for_the_name_then_removes_only_that_sandbox() {
+        static REMOVED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        fn remove(_: &Path, name: &str) -> Result<(), String> {
+            REMOVED.lock().unwrap().push(name.into());
+            Ok(())
+        }
+        fn list(_: &Path) -> Result<Vec<Sandbox>, String> {
+            Ok(samples().into_iter().filter(|sb| !REMOVED.lock().unwrap().contains(&sb.name)).collect())
+        }
+        let mut rt = launch_with((900.0, 600.0), Backend { list, remove, ..offline() });
+        wait_until(&mut rt, loaded);
+        ask_to_remove(&mut rt, "codex-pail");
+        assert_eq!(text_of(&rt, "remove-kept").as_deref(), Some("The files in /Users/dev/code/pail stay on your Mac."));
+
+        // Not until the name is typed exactly.
+        click(&mut rt, "remove-confirm");
+        rt.paste("codex-pai");
+        settle(&mut rt);
+        click(&mut rt, "remove-confirm");
+        rt.update(remove_sandbox);
+        settle(&mut rt);
+        assert!(REMOVED.lock().unwrap().is_empty(), "nothing removed before the name matches");
+
+        rt.paste("l");
+        settle(&mut rt);
+        click(&mut rt, "remove-confirm");
+        wait_until(&mut rt, |s| s.removal.is_none() && !s.listing);
+        assert_eq!(*REMOVED.lock().unwrap(), ["codex-pail"]);
+        assert!(rt.find("codex-pail").is_none(), "gone from the list");
+        assert_eq!(rt.state.inventory.sandboxes().len(), samples().len() - 1, "only that one");
+        assert_eq!(rt.state.selected, None);
+    }
+
+    #[test]
+    fn cancel_or_esc_keeps_the_sandbox() {
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        fn remove(_: &Path, _: &str) -> Result<(), String> {
+            CALLS.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+        let mut rt = launch_with((900.0, 600.0), Backend { remove, ..offline() });
+        wait_until(&mut rt, loaded);
+        ask_to_remove(&mut rt, "codex-pail");
+        rt.paste("codex-pail");
+        settle(&mut rt);
+        click(&mut rt, "remove-cancel");
+        assert!(rt.state.removal.is_none());
+
+        ask_to_remove(&mut rt, "codex-pail");
+        assert_eq!(rt.state.removal.as_ref().unwrap().typed.text, "", "a new confirmation starts empty");
+        rt.paste("codex-pail");
+        press(&mut rt, Key::Escape);
+        assert!(rt.state.removal.is_none(), "Esc closes it, even from the name field");
+        assert_eq!(CALLS.load(Ordering::SeqCst), 0);
+        assert!(rt.find("codex-pail").is_some());
+        assert_eq!(rt.state.selected.as_deref(), Some("codex-pail"));
+    }
+
+    #[test]
+    fn while_removing_it_removes_once_and_waits() {
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        static HOLD: Mutex<()> = Mutex::new(());
+        fn remove(_: &Path, _: &str) -> Result<(), String> {
+            CALLS.fetch_add(1, Ordering::SeqCst);
+            drop(HOLD.lock());
+            Ok(())
+        }
+        let mut rt = launch_with((900.0, 600.0), Backend { remove, ..offline() });
+        wait_until(&mut rt, loaded);
+        let dir = scripts_dir(&mut rt, "remove-open");
+        ask_to_remove(&mut rt, "codex-pail");
+        rt.paste("codex-pail");
+        settle(&mut rt);
+
+        let hold = HOLD.lock().unwrap();
+        let (x, y) = rt.find("remove-confirm").unwrap();
+        for _ in 0..2 {
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(1.0 / 60.0);
+        }
+        rt.update(remove_sandbox);
+        settle(&mut rt);
+        assert_eq!(text_of(&rt, "remove-confirm/label").as_deref(), Some("Removing…"));
+        press(&mut rt, Key::Escape);
+        click(&mut rt, "remove-cancel");
+        assert!(rt.state.removal.is_some(), "it can't be closed while sbx rm runs");
+        rt.update(open_session);
+        rt.update(new_sandbox);
+        rt.update(open_settings);
+        settle(&mut rt);
+        assert!(opened_paths(&mut rt).is_empty(), "⌘O doesn't start the sandbox being removed");
+        assert!(!rt.state.draft.is_open() && !rt.state.settings_open, "no other dialog over it");
+
+        drop(hold);
+        wait_until(&mut rt, |s| s.removal.is_none());
+        assert_eq!(CALLS.load(Ordering::SeqCst), 1, "removed once");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failed_removal_says_why_and_keeps_the_dialog() {
+        static LISTS: AtomicUsize = AtomicUsize::new(0);
+        fn counted(_: &Path) -> Result<Vec<Sandbox>, String> {
+            LISTS.fetch_add(1, Ordering::SeqCst);
+            Ok(samples())
+        }
+        fn refuse(_: &Path, _: &str) -> Result<(), String> { Err("error: sandboxd is not running".into()) }
+        let mut rt = launch_with((900.0, 600.0), Backend { list: counted, remove: refuse, ..offline() });
+        wait_until(&mut rt, loaded);
+        wait_until(&mut rt, |s| !s.listing);
+        ask_to_remove(&mut rt, "codex-pail");
+        rt.paste("codex-pail");
+        settle(&mut rt);
+        // No timed refresh during this, so any listing is the one after the failure.
+        rt.update(|s, tx| s.next_poll = tx.clock() + 1e6);
+        let before = LISTS.load(Ordering::SeqCst);
+        click(&mut rt, "remove-confirm");
+        wait_until(&mut rt, |s| s.removal.as_ref().is_some_and(|r| r.error.is_some()));
+        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("error: sandboxd is not running")), "sbx's error is shown");
+        assert_eq!(text_of(&rt, "remove-confirm/label").as_deref(), Some("Remove"), "ready to try again");
+        wait_until(&mut rt, |_| LISTS.load(Ordering::SeqCst) > before);
+        assert!(rt.find("codex-pail").is_some());
+    }
+
+    #[test]
+    fn only_a_stopped_sandbox_can_be_removed() {
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        fn remove(_: &Path, _: &str) -> Result<(), String> {
+            CALLS.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+        let mut rt = launch_with((900.0, 600.0), Backend { remove, ..offline() });
+        wait_until(&mut rt, loaded);
+        for name in [LONG_NAME, "opencode-website", "copilot-data-pipeline"] {
+            click(&mut rt, name);
+            assert!(rt.find("detail-remove").is_none(), "{name} has no Remove");
+            rt.update(ask_remove);
+            assert!(rt.state.removal.is_none(), "the menu does nothing for {name}");
+        }
+        // Not over the New Sandbox form either.
+        click(&mut rt, "codex-pail");
+        rt.update(new_sandbox);
+        rt.update(ask_remove);
+        assert!(rt.state.removal.is_none());
+        assert_eq!(CALLS.load(Ordering::SeqCst), 0);
     }
 
     /// Picks `label` in Settings' Open sessions in control.

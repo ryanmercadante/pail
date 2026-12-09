@@ -26,8 +26,8 @@ const TIMEOUT: Duration = Duration::from_secs(15);
 /// once it was cached. This leaves room for a slow network.
 const CREATE_TIMEOUT: Duration = Duration::from_secs(600);
 
-/// Stopping a sandbox took under a second here, its open sessions included. This leaves room for
-/// a busy machine.
+/// Stopping a sandbox took under a second here, its open sessions included, and removing a
+/// stopped one a third of a second. This leaves room for a busy machine.
 const STOP_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Homebrew's bin folders on Apple silicon and Intel. An app launched from Finder gets launchd's
@@ -132,6 +132,21 @@ pub fn stop(sbx: &Path, name: &str) -> Result<(), String> {
 fn stop_with(sbx: &Path, name: &str, timeout: Duration) -> Result<(), String> {
     // `--` so a name can't be read as a flag.
     match run(sbx, &["stop", "--", name], timeout) {
+        Ok(out) if out.status.success() => Ok(()),
+        Ok(out) => Err(from_the_error(failure(&out))),
+        Err(e) => Err(not_run(sbx, e)),
+    }
+}
+
+/// Removes the sandbox named `name`: its container, its state and what's kept only inside it.
+/// The workspace folders on the Mac stay. `--force` because `--no-input` refuses to ask, and it
+/// takes one named sandbox, never `--all`.
+pub fn remove(sbx: &Path, name: &str) -> Result<(), String> {
+    remove_with(sbx, name, STOP_TIMEOUT)
+}
+
+fn remove_with(sbx: &Path, name: &str, timeout: Duration) -> Result<(), String> {
+    match run(sbx, &["rm", "--force", "--", name], timeout) {
         Ok(out) if out.status.success() => Ok(()),
         Ok(out) => Err(from_the_error(failure(&out))),
         Err(e) => Err(not_run(sbx, e)),
@@ -478,6 +493,18 @@ mod tests {
         let slow = d.file("slow", "sbx", "#!/bin/sh\nsleep 5\n", 0o755);
         assert_eq!(create_with(&slow, "pail", "codex", Path::new("/tmp"), Duration::from_millis(200)),
             Err("sbx create didn't finish within 0.2 seconds.".into()));
+    }
+
+    #[test]
+    fn removes_one_sandbox_through_the_cli_by_name() {
+        let d = Dir::new("rm");
+        let script = "#!/bin/sh\n[ $# -eq 5 ] && [ \"$1 $2 $3 $4 $5\" = '--no-input rm --force -- codex-pail' ] || exit 3\necho 'Removed sandbox codex-pail'\n";
+        let sbx = d.file("bin dir", "sbx", script, 0o755);
+        assert_eq!(remove_with(&sbx, "codex-pail", TIMEOUT), Ok(()));
+        assert_eq!(remove_with(&sbx, "--all", TIMEOUT), Err("sbx exit status: 3".into()), "a name is only ever a name");
+        // What sbx v0.55.0 printed for a name that's gone.
+        let gone = d.file("gone", "sbx", "#!/bin/sh\necho \"error: sandbox 'codex-pail' not found\" >&2\necho '  try: sbx ls' >&2\nexit 1\n", 0o755);
+        assert_eq!(remove_with(&gone, "codex-pail", TIMEOUT), Err("error: sandbox 'codex-pail' not found\n  try: sbx ls".into()));
     }
 
     #[test]
