@@ -20,6 +20,7 @@ mod session;
 mod settings;
 mod setup;
 mod shell;
+mod shortcuts;
 mod status;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -814,6 +815,11 @@ fn app_with(backend: Backend) -> rune::App<State> {
                 s.settings_page = Page::Appearance;
                 s.scheme = Scheme::Dark;
             }),
+            ("settings-shortcuts", |s| {
+                sample_scene(s, None);
+                s.settings_open = true;
+                s.settings_page = Page::Shortcuts;
+            }),
             ("settings-accounts", |s| {
                 sample_scene(s, None);
                 s.settings_open = true;
@@ -903,16 +909,16 @@ fn app_with(backend: Backend) -> rune::App<State> {
     .on_ready(move |_| ready.update(|s, _| start_check(s)))
     .on_focus(focus_changed)
     .menu_item(MenuItem::new("New Sandbox…", new_sandbox).id("new-sandbox").menu("File")
-        .key_equivalent("cmd+n".parse().expect("a valid shortcut")))
+        .key_equivalent(shortcuts::parse(shortcuts::NEW_SANDBOX)))
     .menu_item(MenuItem::new("Settings…", open_settings).id("settings")
-        .key_equivalent("cmd+,".parse().expect("a valid shortcut")))
+        .key_equivalent(shortcuts::parse(shortcuts::SETTINGS)))
     .menu_item(MenuItem::new("Open Session", open_session).id("open-session").menu("File")
-        .key_equivalent("cmd+o".parse().expect("a valid shortcut")))
+        .key_equivalent(shortcuts::parse(shortcuts::OPEN_SESSION)))
     .menu_item(MenuItem::new("Stop Sandbox", stop_sandbox).id("stop-sandbox").menu("File"))
     // No ⌘⌫: as a menu shortcut it would take ⌘⌫ from text fields, this dialog's included.
     .menu_item(MenuItem::new("Remove Sandbox…", ask_remove).id("remove-sandbox").menu("File"))
     .menu_item(MenuItem::new("Refresh", |s, _| refresh(s)).id("refresh").menu("View")
-        .key_equivalent("cmd+r".parse().expect("a valid shortcut")))
+        .key_equivalent(shortcuts::parse(shortcuts::REFRESH)))
 }
 
 /// A CLI that answered, for snapshots and tests.
@@ -2336,6 +2342,25 @@ mod tests {
         rt.update(ask_remove);
         assert!(rt.state.removal.is_none());
         assert_eq!(CALLS.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn settings_lists_the_shortcuts_the_menus_use() {
+        let mut rt = runtime((900.0, 600.0));
+        click(&mut rt, "settings-button");
+        click(&mut rt, "settings-nav-shortcuts");
+        assert_eq!(text_of(&rt, "settings-crumb").as_deref(), Some("Shortcuts"));
+        let caps = |rt: &Runtime<State>, row: &str| -> Vec<String> {
+            (0..3).filter_map(|i| text_of(rt, &format!("{row}/keys/key{i}"))).collect()
+        };
+        let menu = |shortcut: &str| shortcuts::parse(shortcut).menu_keycaps();
+        assert_eq!(caps(&rt, "shortcuts-sandboxes-0"), menu(shortcuts::NEW_SANDBOX));
+        assert_eq!(caps(&rt, "shortcuts-sandboxes-1"), menu(shortcuts::OPEN_SESSION));
+        assert_eq!(caps(&rt, "shortcuts-sandboxes-2"), menu(shortcuts::REFRESH));
+        assert_eq!(caps(&rt, "shortcuts-app-0"), menu(shortcuts::SETTINGS));
+        assert_eq!(caps(&rt, "shortcuts-sandboxes-0"), ["⌘", "N"]);
+        assert_eq!(text_of(&rt, "shortcuts-sandboxes-3/action").as_deref(), Some("Select the previous or next sandbox"));
+        assert!(rt.find("shortcuts-menu-note").is_some());
     }
 
     /// Picks `label` in Settings' Open sessions in control.

@@ -110,16 +110,18 @@ pub enum Page {
     General,
     Appearance,
     Accounts,
+    Shortcuts,
 }
 
 impl Page {
-    const ALL: [Page; 3] = [Page::General, Page::Appearance, Page::Accounts];
+    const ALL: [Page; 4] = [Page::General, Page::Appearance, Page::Accounts, Page::Shortcuts];
 
     pub fn title(self) -> &'static str {
         match self {
             Page::General => "General",
             Page::Appearance => "Appearance",
             Page::Accounts => "Accounts",
+            Page::Shortcuts => "Shortcuts",
         }
     }
 
@@ -128,6 +130,7 @@ impl Page {
             Page::General => "general",
             Page::Appearance => "appearance",
             Page::Accounts => "accounts",
+            Page::Shortcuts => "shortcuts",
         }
     }
 
@@ -136,6 +139,7 @@ impl Page {
             Page::General => &GENERAL_ICON,
             Page::Appearance => &APPEARANCE_ICON,
             Page::Accounts => &ACCOUNTS_ICON,
+            Page::Shortcuts => &SHORTCUTS_ICON,
         }
     }
 }
@@ -156,6 +160,12 @@ static ACCOUNTS_ICON: Icon = Icon {
     name: "pail-settings-accounts",
     view: 16.0,
     body: r#"<circle cx="8" cy="5.5" r="2.75" stroke="currentColor"/><path d="M2.75 13.5c.6-2.4 2.7-4 5.25-4s4.65 1.6 5.25 4" stroke="currentColor" stroke-linecap="round"/>"#,
+};
+
+static SHORTCUTS_ICON: Icon = Icon {
+    name: "pail-settings-shortcuts",
+    view: 16.0,
+    body: r#"<rect x="1.75" y="4" width="12.5" height="8.5" rx="1.5" stroke="currentColor"/><path d="M4.5 6.75h1M7.5 6.75h1M10.5 6.75h1M5.5 9.75h5" stroke="currentColor" stroke-linecap="round"/>"#,
 };
 
 const NAV_W: f32 = 184.0;
@@ -202,6 +212,7 @@ pub fn dialog<S: 'static>(v: View<S>, accounts: El, k: &Kit, layer: &mut Vec<El>
         Page::General => general(&v, k),
         Page::Appearance => appearance(&v, k),
         Page::Accounts => accounts,
+        Page::Shortcuts => crate::shortcuts::page(k),
     };
     let content = col().key("settings-content").grow(1.0).min_w(0.0).h_full()
         .child(top)
