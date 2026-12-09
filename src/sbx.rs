@@ -129,6 +129,56 @@ fn from_the_error(message: String) -> String {
     }
 }
 
+/// How the OpenAI account Codex uses is stored for every sandbox: `oauth` for a ChatGPT sign-in,
+/// otherwise sbx's name for its kind (`service` for an API key), or `None` when there's none. sbx
+/// lists both as `service`; only its stand-in for the secret, `(oauth configured)`, tells them apart.
+pub fn openai_account(sbx: &Path) -> Result<Option<String>, String> {
+    openai_account_with(sbx, TIMEOUT)
+}
+
+fn openai_account_with(sbx: &Path, timeout: Duration) -> Result<Option<String>, String> {
+    #[derive(serde::Deserialize)]
+    struct Listed { #[serde(default)] secrets: Vec<Secret> }
+    #[derive(serde::Deserialize)]
+    struct Secret {
+        #[serde(default)] name: String,
+        #[serde(rename = "type", default)] kind: String,
+        #[serde(default)] secret: String,
+    }
+    let out = match run(sbx, &["secret", "ls", "--global", "--service", "openai", "--json"], timeout) {
+        Ok(out) if out.status.success() => out,
+        Ok(out) => return Err(failure(&out)),
+        Err(e) => return Err(not_run(sbx, e)),
+    };
+    let listed: Listed = serde_json::from_slice(&out.stdout).map_err(|e| not_understood("sbx secret ls --json", &out.stdout, Some(e)))?;
+    Ok(listed.secrets.into_iter().find(|s| s.name == "openai")
+        .map(|s| if s.secret.to_ascii_lowercase().contains("oauth") { "oauth".into() } else { s.kind }))
+}
+
+/// Saves `key` as the OpenAI API key for every sandbox, replacing any account already there. The
+/// key goes to sbx on its standard input, never among its arguments.
+pub fn save_openai_key(sbx: &Path, key: &str) -> Result<(), String> {
+    save_openai_key_with(sbx, key, TIMEOUT)
+}
+
+fn save_openai_key_with(sbx: &Path, key: &str, timeout: Duration) -> Result<(), String> {
+    let args: [&OsStr; 5] = ["--no-input".as_ref(), "secret".as_ref(), "set".as_ref(), "openai".as_ref(), "--force".as_ref()];
+    match process::output_with(sbx, &args, Some(key.as_bytes().to_vec()), timeout) {
+        Ok(out) if out.status.success() => Ok(()),
+        Ok(out) => Err(failure(&out)),
+        Err(e) => Err(not_run(sbx, e)),
+    }
+}
+
+/// Removes the OpenAI account every sandbox uses, API key or ChatGPT sign-in.
+pub fn remove_openai_account(sbx: &Path) -> Result<(), String> {
+    match run(sbx, &["secret", "rm", "openai", "--force"], TIMEOUT) {
+        Ok(out) if out.status.success() => Ok(()),
+        Ok(out) => Err(failure(&out)),
+        Err(e) => Err(not_run(sbx, e)),
+    }
+}
+
 fn not_run(sbx: &Path, e: io::Error) -> String {
     match e.kind() {
         io::ErrorKind::TimedOut => e.to_string(),
@@ -357,6 +407,31 @@ mod tests {
         let garbled = d.file("garbled", "sbx", "#!/bin/sh\necho 'NAME  STATUS'\n", 0o755);
         let message = list_with(&garbled, TIMEOUT).unwrap_err();
         assert!(message.starts_with("`sbx ls --json` printed something Pail doesn't understand") && message.ends_with("NAME  STATUS"), "{message}");
+    }
+
+    #[test]
+    fn reads_the_global_openai_account() {
+        let d = Dir::new("account");
+        let script = "#!/bin/sh\n[ \"$*\" = '--no-input secret ls --global --service openai --json' ] || exit 3\ncat <<'EOF'\n{\"secrets\":[{\"scope\":\"(global)\",\"type\":\"service\",\"name\":\"openai\",\"secret\":\"(stored)\"}]}\nEOF\n";
+        let sbx = d.file("bin dir", "sbx", script, 0o755);
+        assert_eq!(openai_account_with(&sbx, TIMEOUT), Ok(Some("service".into())));
+        let signed_in = d.file("signed in", "sbx", "#!/bin/sh\necho '{\"secrets\":[{\"scope\":\"global\",\"type\":\"service\",\"name\":\"openai\",\"secret\":\"(oauth configured)\"}]}'\n", 0o755);
+        assert_eq!(openai_account_with(&signed_in, TIMEOUT), Ok(Some("oauth".into())), "as sbx 0.55 lists a ChatGPT sign-in");
+        let none = d.file("none", "sbx", "#!/bin/sh\necho '{\"secrets\": []}'\n", 0o755);
+        assert_eq!(openai_account_with(&none, TIMEOUT), Ok(None));
+    }
+
+    #[test]
+    fn a_key_goes_to_sbx_on_stdin_not_in_its_arguments() {
+        let d = Dir::new("key");
+        let got = d.0.join("got");
+        // Records its arguments and what it read, then answers as sbx does.
+        let script = format!("#!/bin/sh\nprintf '%s ' \"$@\" > '{0}'\necho >> '{0}'\ncat >> '{0}'\necho 'Saved secret openai (global)'\n", got.display());
+        let sbx = d.file("bin dir", "sbx", &script, 0o755);
+        assert_eq!(save_openai_key_with(&sbx, "sk-test 123", TIMEOUT), Ok(()));
+        assert_eq!(std::fs::read_to_string(&got).unwrap(), "--no-input secret set openai --force \nsk-test 123");
+        let refused = d.file("refused", "sbx", "#!/bin/sh\ncat >/dev/null\necho 'error: invalid key' >&2\nexit 1\n", 0o755);
+        assert_eq!(save_openai_key_with(&refused, "x", TIMEOUT), Err("error: invalid key".into()));
     }
 
     #[test]

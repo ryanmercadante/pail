@@ -116,8 +116,9 @@ pub struct Actions<S> {
 }
 
 /// The form as a modal dialog on `layer`, while the draft is open. Cancel, Esc and a click
-/// outside close it, except while `sbx create` runs.
-pub fn dialog<S: 'static>(draft: &Draft, taken: &[Sandbox], k: &Kit, layer: &mut Vec<El>, actions: Actions<S>) {
+/// outside close it, except while `sbx create` runs. `signed_out` says no OpenAI account is set
+/// up, so Codex would start signed out.
+pub fn dialog<S: 'static>(draft: &Draft, taken: &[Sandbox], signed_out: bool, k: &Kit, layer: &mut Vec<El>, actions: Actions<S>) {
     if !draft.is_open() { return }
     let Actions { access, choose, create } = actions;
     let creating = draft.creating;
@@ -150,7 +151,13 @@ pub fn dialog<S: 'static>(draft: &Draft, taken: &[Sandbox], k: &Kit, layer: &mut
             })
             .build(k).key("new-name"))
         .build(k);
-    let agent = Field::new().label("Agent").control(value(AGENT_LABEL.into(), k.c.text_base)).build(k).key("new-agent");
+    let agent_value = col().w_full().gap(4.0)
+        .child(value(AGENT_LABEL.into(), k.c.text_base))
+        .children(signed_out.then(|| {
+            text("Codex will start signed out. Set up an OpenAI account in Settings ▸ Accounts (⌘,) first.")
+                .key("new-signed-out").font(k.ty.small).color(k.c.warning.fg).wrap()
+        }));
+    let agent = Field::new().label("Agent").control(agent_value).build(k).key("new-agent");
     // Once there's something to create.
     let preview = draft.folder.as_deref().filter(|_| !name.is_empty()).map(|folder| {
         Field::new().label("Creates it with")

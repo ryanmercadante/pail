@@ -1,7 +1,8 @@
-//! Opening a sandbox's agent in Terminal. Pail writes a small `.command` script that runs
-//! `sbx run --name NAME` from the sandbox's workspace and asks macOS to open it, which runs it in
-//! Terminal (or whichever app opens `.command` files). `sbx run` starts a stopped sandbox first,
-//! and refuses a name that no longer exists rather than creating one.
+//! What Pail runs in the user's terminal app (a [`Job`]), and running one in Terminal: Pail
+//! writes a small `.command` script and asks macOS to open it, which runs it in Terminal (or
+//! whichever app opens `.command` files). Opening a sandbox's agent runs `sbx run --name NAME`
+//! from its workspace; `sbx run` starts a stopped sandbox first, and refuses a name that no
+//! longer exists rather than creating one.
 
 use std::io;
 use std::os::unix::fs::PermissionsExt;
@@ -10,32 +11,70 @@ use std::path::{Path, PathBuf};
 use crate::sandbox::Sandbox;
 use crate::shell::quoted;
 
+/// A command to run in the user's terminal app: interactive, so it gets a window or tab of its
+/// own.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Job {
+    /// Names the Terminal window or the Rex session.
+    pub title: String,
+    /// What it's for, for the script's comment.
+    pub purpose: String,
+    /// The folder to start in, when it's there; otherwise the home folder.
+    pub cwd: Option<String>,
+    /// The program and its arguments.
+    pub argv: Vec<String>,
+    /// Keep the window or tab after it finishes, so what it said can be read.
+    pub keep_open: bool,
+}
+
+impl Job {
+    /// Opens `sandbox`'s agent from its first workspace.
+    pub fn agent(sbx: &Path, sandbox: &Sandbox) -> Job {
+        Job {
+            title: sandbox.name.clone(),
+            purpose: format!("open the {} sandbox's agent", quoted(&sandbox.name)),
+            cwd: sandbox.workspaces.first().cloned(),
+            argv: vec![sbx.to_string_lossy().into_owned(), "run".into(), "--name".into(), sandbox.name.clone()],
+            keep_open: false,
+        }
+    }
+}
+
 /// Where the scripts go: a folder of Pail's own in the user's temporary folder.
 pub fn scripts_dir() -> PathBuf {
     std::env::temp_dir().join("Pail")
 }
 
-/// The script for `sandbox`. It starts in the first workspace, or the home folder when there's
-/// none or it's gone, and replaces itself with `sbx run`, so the window closes with the session.
+/// The script for `sandbox`'s agent.
+#[cfg(test)]
 pub fn script(sbx: &Path, sandbox: &Sandbox) -> String {
-    let cd = match sandbox.workspaces.first() {
-        Some(workspace) => format!("cd {} 2>/dev/null || cd\n", quoted(workspace)),
-        None => "cd\n".to_owned(),
-    };
-    format!(
-        "#!/bin/sh\n# Pail wrote this to open the {name} sandbox's agent.\n{cd}exec {sbx} run --name {name}\n",
-        name = quoted(&sandbox.name),
-        sbx = quoted(&sbx.to_string_lossy()),
-    )
+    job_script(&Job::agent(sbx, sandbox))
 }
 
-/// Writes `sandbox`'s script into `dir`, readable and runnable only by the user, and returns its
-/// path. Terminal titles the window with the file's name, so it's the sandbox's.
-pub fn write(dir: &Path, sbx: &Path, sandbox: &Sandbox) -> io::Result<PathBuf> {
+/// The script for `job`. It starts in the job's folder, or the home folder when there's none or
+/// it's gone, and replaces itself with the command, so the window closes with it; one kept open
+/// runs it instead and waits for Return.
+pub fn job_script(job: &Job) -> String {
+    let cd = match &job.cwd {
+        Some(cwd) => format!("cd {} 2>/dev/null || cd\n", quoted(cwd)),
+        None => "cd\n".to_owned(),
+    };
+    let command = job.argv.iter().map(|a| quoted(a)).collect::<Vec<_>>().join(" ");
+    let run = if job.keep_open {
+        format!("{command}\nprintf '\\nPress Return to close this window.'\nread _\n")
+    } else {
+        format!("exec {command}\n")
+    };
+    format!("#!/bin/sh\n# Pail wrote this to {}.\n{cd}{run}", job.purpose)
+}
+
+/// Writes `job`'s script into `dir`, readable and runnable only by the user, and returns its
+/// path. Terminal titles the window with the file's name, so it's the job's title.
+pub fn write(dir: &Path, job: &Job) -> io::Result<PathBuf> {
     std::fs::create_dir_all(dir)?;
     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
-    let path = dir.join(format!("{}.command", file_name(&sandbox.name)));
-    std::fs::write(&path, script(sbx, sandbox))?;
+    let path = dir.join(format!("{}.command", file_name(&job.title)));
+    std::fs::write(&path, job_script(job))?;
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))?;
     Ok(path)
 }
@@ -75,11 +114,19 @@ mod tests {
     }
 
     #[test]
+    fn a_job_kept_open_waits_for_return() {
+        let job = Job { title: "Sign in to OpenAI".into(), purpose: "sign in".into(), cwd: None,
+            argv: vec!["/opt/sbx".into(), "secret".into(), "set".into(), "openai".into(), "--oauth".into()], keep_open: true };
+        assert_eq!(job_script(&job), "#!/bin/sh\n# Pail wrote this to sign in.\ncd\n/opt/sbx secret set openai --oauth\nprintf '\\nPress Return to close this window.'\nread _\n");
+        assert_eq!(file_name(&job.title), "Sign_in_to_OpenAI");
+    }
+
+    #[test]
     fn writes_a_private_runnable_script_named_for_the_sandbox() {
         let dir = std::env::temp_dir().join(format!("pail test {}-session", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let sb = sandbox("codex-pail", &["/tmp"]);
-        let path = write(&dir, Path::new("/opt/sbx"), &sb).unwrap();
+        let path = write(&dir, &Job::agent(Path::new("/opt/sbx"), &sb)).unwrap();
         assert_eq!(path, dir.join("codex-pail.command"));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), script(Path::new("/opt/sbx"), &sb));
         assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o700);
@@ -100,7 +147,7 @@ mod tests {
         std::fs::write(&fake, "#!/bin/sh\npwd\nprintf '%s|' \"$@\"\n").unwrap();
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
         let sb = sandbox("it's-mine", &[work.to_str().unwrap()]);
-        let path = write(&dir.join("scripts"), &fake, &sb).unwrap();
+        let path = write(&dir.join("scripts"), &Job::agent(&fake, &sb)).unwrap();
         let out = std::process::Command::new(&path).output().unwrap();
         let out = String::from_utf8(out.stdout).unwrap();
         assert_eq!(out, format!("{}\nrun|--name|it's-mine|", work.display()));

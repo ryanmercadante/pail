@@ -6,6 +6,7 @@
 
 #![forbid(unsafe_code)]
 
+mod accounts;
 mod detail;
 mod inventory;
 mod new_sandbox;
@@ -23,15 +24,16 @@ mod status;
 use std::path::{Path, PathBuf};
 
 use rune::machine::{Attempt, Seq};
-use rune::{AppHandle, AppSpec, Chrome, Cx, El, FileDialogOptions, Icon, Key, KeyEvent, MenuItem, Mods, Tx, WakeKey, col, row, text};
+use rune::{AppHandle, AppSpec, Chrome, Cx, El, FileDialogOptions, Icon, Key, KeyEvent, MenuItem, Mods, TextEdit, Tx, WakeKey, col, row, text};
 use rune_kit::shell::{PaneState, Sidebar, SidebarRow, SplitView};
 use rune_kit::{IconButton, IconButtonVariant, Kit};
 
 use inventory::Inventory;
+use accounts::Account;
 use new_sandbox::{AGENT, Draft};
 use rex::Rex;
 use rune::prefs::Prefs;
-use settings::OpenIn;
+use settings::{OpenIn, Page};
 use sandbox::Sandbox;
 use sbx::Cli;
 
@@ -61,9 +63,9 @@ const OPEN_REFRESH: f64 = 3.0;
 
 /// Settings' icon: two sliders.
 static SETTINGS_ICON: Icon = Icon {
-    name: "pail-settings",
+    name: "pail-gear",
     view: 16.0,
-    body: r#"<path d="M2.5 5h11M2.5 11h11" stroke="currentColor" stroke-linecap="round"/><circle cx="10" cy="5" r="1.75" fill="var(--bg, #000)" stroke="currentColor"/><circle cx="6" cy="11" r="1.75" fill="var(--bg, #000)" stroke="currentColor"/>"#,
+    body: r#"<path d="M12.78 6.54 L14.43 6.52 L14.43 9.48 L12.78 9.46 L12.41 10.35 L13.6 11.5 L11.5 13.6 L10.35 12.41 L9.46 12.78 L9.48 14.43 L6.52 14.43 L6.54 12.78 L5.65 12.41 L4.5 13.6 L2.4 11.5 L3.59 10.35 L3.22 9.46 L1.57 9.48 L1.57 6.52 L3.22 6.54 L3.59 5.65 L2.4 4.5 L4.5 2.4 L5.65 3.59 L6.54 3.22 L6.52 1.57 L9.48 1.57 L9.46 3.22 L10.35 3.59 L11.5 2.4 L13.6 4.5 L12.41 5.65Z" stroke="currentColor" stroke-linejoin="round"/><circle cx="8" cy="8" r="2" stroke="currentColor"/>"#,
 };
 
 /// New Sandbox's icon: a pencil over an open square, as compose buttons draw it.
@@ -80,6 +82,12 @@ struct Backend {
     list: fn(&Path) -> Result<Vec<Sandbox>, String>,
     /// The CLI, the new sandbox's name, its agent and its folder.
     create: fn(&Path, &str, &str, &Path) -> Result<(), String>,
+    /// How the OpenAI account every sandbox uses is stored, if it is.
+    openai: fn(&Path) -> Result<Option<String>, String>,
+    /// Saves an OpenAI API key for every sandbox.
+    save_key: fn(&Path, &str) -> Result<(), String>,
+    /// Removes the OpenAI account.
+    remove_account: fn(&Path) -> Result<(), String>,
     /// Rex, when it's installed.
     find_rex: fn() -> Option<Rex>,
     /// Where settings are kept.
@@ -90,6 +98,9 @@ const SBX: Backend = Backend {
     check: sbx::check,
     list: sbx::list,
     create: sbx::create,
+    openai: sbx::openai_account,
+    save_key: sbx::save_openai_key,
+    remove_account: sbx::remove_openai_account,
     find_rex: rex::find,
     prefs: || Prefs::open(settings::PREFS_ID),
 };
@@ -127,6 +138,16 @@ struct State {
     rex: Option<Rex>,
     /// The Settings dialog is showing.
     settings_open: bool,
+    /// The page Settings shows, kept while Pail runs.
+    settings_page: Page,
+    /// The OpenAI account every sandbox's Codex signs in with, as sbx last reported it.
+    openai: Account,
+    account_checks: Seq,
+    /// The API key being typed in Settings, while it is. Dropped once it's handed to sbx.
+    key_entry: Option<TextEdit>,
+    /// Saving or removing the account is under way.
+    account_busy: bool,
+    account_error: Option<String>,
     /// The New Sandbox form, shown as a dialog while open.
     draft: Draft,
     backend: Backend,
@@ -177,6 +198,70 @@ fn checked(s: &mut State, (attempt, cli): (Attempt, Cli)) {
     if attempt != s.checks.current() { return }
     s.cli = cli;
     start_list(s);
+    start_account_check(s);
+}
+
+/// Asks sbx how the OpenAI account is stored. What's showing stays until the answer.
+fn start_account_check(s: &mut State) {
+    let Cli::Ready { path, .. } = &s.cli else { return };
+    let (openai, path, attempt) = (s.backend.openai, path.clone(), s.account_checks.next());
+    let started = in_background(s, "sbx secret ls", move || (attempt, openai(&path)), |s, (attempt, answer), _| {
+        if attempt == s.account_checks.current() { s.openai = Account::from_answer(answer) }
+    });
+    if let Err(message) = started {
+        s.openai = Account::Failed(message);
+    }
+}
+
+/// Use API Key…: shows the key field, focused.
+fn use_key(s: &mut State, tx: &mut Tx) {
+    s.key_entry = Some(TextEdit::default());
+    s.account_error = None;
+    tx.focus("account-key", false);
+}
+
+fn cancel_key(s: &mut State) {
+    s.key_entry = None;
+}
+
+/// Save: hands the typed key to sbx and forgets it.
+fn save_key(s: &mut State, _: &mut Tx) {
+    let Cli::Ready { path, .. } = &s.cli else { return };
+    let key = s.key_entry.as_ref().map(|k| k.text.trim().to_owned()).unwrap_or_default();
+    if key.is_empty() || s.account_busy { return }
+    let (save, path) = (s.backend.save_key, path.clone());
+    s.key_entry = None;
+    account_change(s, "sbx secret set", move || save(&path, &key));
+}
+
+/// Remove: removes the OpenAI account from sbx.
+fn remove_account(s: &mut State, _: &mut Tx) {
+    let Cli::Ready { path, .. } = &s.cli else { return };
+    if s.account_busy { return }
+    let (remove, path) = (s.backend.remove_account, path.clone());
+    account_change(s, "sbx secret rm", move || remove(&path));
+}
+
+/// Runs a change to the account in the background, then checks it again.
+fn account_change(s: &mut State, name: &str, work: impl FnOnce() -> Result<(), String> + Send + 'static) {
+    s.account_busy = true;
+    s.account_error = None;
+    let started = in_background(s, name, work, |s, answer, _| {
+        s.account_busy = false;
+        s.account_error = answer.err();
+        start_account_check(s);
+    });
+    if let Err(message) = started {
+        s.account_busy = false;
+        s.account_error = Some(message);
+    }
+}
+
+/// Sign in with ChatGPT: runs sbx's sign-in in Terminal or Rex. Coming back to Pail checks again.
+fn sign_in(s: &mut State, tx: &mut Tx) {
+    let Cli::Ready { path, .. } = &s.cli else { return };
+    let job = accounts::sign_in_job(path);
+    launch(s, job, tx);
 }
 
 /// Asks `sbx ls` for the sandboxes, once the CLI is ready. A list already showing stays up until
@@ -239,6 +324,8 @@ fn focus_changed(s: &mut State, focused: bool, tx: &mut Tx) {
     if focused {
         refresh(s);
         s.next_poll = tx.clock() + POLL_FRONT;
+        // Back from signing in, say.
+        if s.settings_open || !matches!(s.openai, Account::Stored(_)) { start_account_check(s) }
     }
 }
 
@@ -247,30 +334,36 @@ fn open_in(s: &State) -> OpenIn {
     if s.rex.is_some() { s.open_in } else { OpenIn::Terminal }
 }
 
-/// Open: opens the selected sandbox's agent in Terminal or Rex, off the UI thread, then brings
-/// that app to the front. Pressing again within [`OPEN_COOLDOWN`] seconds does nothing.
+/// Open: opens the selected sandbox's agent in Terminal or Rex.
 fn open_session(s: &mut State, tx: &mut Tx) {
     let Cli::Ready { path, .. } = &s.cli else { return };
     let Some(sandbox) = s.selected.as_deref().and_then(|name| rows(s).iter().find(|r| r.name == name)) else { return };
+    let job = session::Job::agent(path, sandbox);
+    launch(s, job, tx);
+}
+
+/// Runs `job` in the app chosen in Settings, off the UI thread, then brings that app to the
+/// front. Pressing again within [`OPEN_COOLDOWN`] seconds does nothing. A failure is kept under
+/// the job's title, which for an agent is its sandbox's name.
+fn launch(s: &mut State, job: session::Job, tx: &mut Tx) {
     if s.opening_until.is_some() { return }
-    let (sbx, sandbox, dir, rex) = (path.clone(), sandbox.clone(), s.scripts.clone(), s.rex.clone());
-    let name = sandbox.name.clone();
-    let app = open_in(s);
+    let (dir, rex, app) = (s.scripts.clone(), s.rex.clone(), open_in(s));
     let until = tx.clock() + OPEN_COOLDOWN;
     s.opening_until = Some(until);
     s.open_failed = None;
     tx.wake_after_key(OPEN_WAKE, std::time::Duration::from_secs_f64(OPEN_COOLDOWN));
+    let title = job.title.clone();
     // Each way ends with something for macOS to open: Terminal's script, or Rex itself.
     let work = move || {
         let opened = match (app, rex) {
-            (OpenIn::Rex, Some(rex)) => rex::open(&rex.cli, &sbx, &sandbox).map(|()| rex.app)
+            (OpenIn::Rex, Some(rex)) => rex::open(&rex.cli, &job).map(|()| rex.app)
                 .map_err(|e| format!("Rex didn't open the session: {e}")),
-            _ => session::write(&dir, &sbx, &sandbox).map_err(|e| format!("Couldn't write the script for Terminal: {e}")),
+            _ => session::write(&dir, &job).map_err(|e| format!("Couldn't write the script for Terminal: {e}")),
         };
-        (sandbox.name, opened)
+        (job.title, opened)
     };
     if let Err(message) = in_background(s, "open session", work, opened) {
-        s.open_failed = Some((name, message));
+        s.open_failed = Some((title, message));
     }
 }
 
@@ -284,7 +377,21 @@ fn opened(s: &mut State, (name, opened): (String, Result<PathBuf, String>), tx: 
 
 /// Settings… (⌘,), and the button in the sidebar's footer. Not over the New Sandbox form.
 fn open_settings(s: &mut State, _: &mut Tx) {
-    if !s.draft.is_open() { s.settings_open = true }
+    if s.draft.is_open() { return }
+    s.settings_open = true;
+    start_account_check(s);
+}
+
+fn close_settings(s: &mut State) {
+    s.settings_open = false;
+    s.key_entry = None;
+    s.account_error = None;
+}
+
+/// A page in Settings' sidebar. A key typed on Accounts doesn't outlast leaving it.
+fn settings_page(s: &mut State, page: Page) {
+    s.settings_page = page;
+    if page != Page::Accounts { s.key_entry = None }
 }
 
 fn pick_open_in(s: &mut State, choice: OpenIn) {
@@ -426,7 +533,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                         .child(text(format!("sbx {version}")).key("cli-version").font(k.ty.small).color(k.c.text_faint)))
                     .child(IconButton::new(&SETTINGS_ICON).variant(IconButtonVariant::Ghost).label("Settings").help("Settings (⌘,)")
                         .on_press_tx(open_settings).build(&k).key("settings-button")));
-            new_sandbox::dialog(&s.draft, rows(s), &k, &mut layer,
+            new_sandbox::dialog(&s.draft, rows(s), s.openai == Account::Missing, &k, &mut layer,
                 new_sandbox::Actions { access: |s: &mut State| &mut s.draft, choose: choose_folder, create });
             match rows(s) {
                 [] => inventory::view(&s.inventory, &k, |s: &mut State, _: &mut Tx| start_list(s)),
@@ -441,7 +548,30 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         }
         cli => setup::view(cli, &k, |s: &mut State, _: &mut Tx| start_check(s)),
     };
-    settings::dialog(s.settings_open, open_in(s), s.rex.is_some(), &k, &mut layer, pick_open_in, |s: &mut State| s.settings_open = false);
+    if s.settings_open {
+        let sign_in_failed = s.open_failed.as_ref().filter(|(title, _)| title == accounts::SIGN_IN_TITLE).map(|(_, why)| why.clone());
+        let section = accounts::section(accounts::Section {
+            account: s.openai.clone(),
+            key: s.key_entry.clone(),
+            busy: s.account_busy,
+            error: s.account_error.clone().or(sign_in_failed),
+            app: open_in(s).label(),
+            sign_in,
+            use_key,
+            key_edit: |s: &mut State| s.key_entry.get_or_insert_with(TextEdit::default),
+            save_key,
+            cancel_key,
+            remove: remove_account,
+        }, &k);
+        settings::dialog(settings::View {
+            page: s.settings_page,
+            chosen: open_in(s),
+            rex_installed: s.rex.is_some(),
+            go: settings_page,
+            pick: pick_open_in,
+            close: close_settings,
+        }, section, &k, &mut layer);
+    }
     let window = SplitView::new(card)
         .sidebar(&s.sidebar, |s: &mut State| &mut s.sidebar, sidebar.build(&k))
         .titlebar_inset(cx.titlebar_inset())
@@ -483,7 +613,28 @@ fn app_with(backend: Backend) -> rune::App<State> {
                 s.rex = Some(Rex { app: "/Applications/Rex.app".into(), cli: "/Applications/Rex.app/rex".into() });
                 s.open_in = OpenIn::Rex;
                 s.settings_open = true;
+                s.openai = Account::Missing;
             }),
+            ("settings-key", |s| {
+                sample_scene(s, None);
+                s.settings_open = true;
+                s.settings_page = Page::Accounts;
+                s.openai = Account::Missing;
+                s.key_entry = Some(TextEdit::new("sk-proj-not-a-real-key"));
+            }),
+            ("settings-accounts", |s| {
+                sample_scene(s, None);
+                s.settings_open = true;
+                s.settings_page = Page::Accounts;
+                s.openai = Account::Missing;
+            }),
+            ("settings-signed-in", |s| {
+                sample_scene(s, None);
+                s.settings_open = true;
+                s.settings_page = Page::Accounts;
+                s.openai = Account::Stored("oauth".into());
+            }),
+            ("new-sandbox-signed-out", |s| { sample_scene(s, None); s.openai = Account::Missing; s.draft.open(); s.draft.choose("/Users/dev/code/site".into()) }),
             ("cli-missing", |s| s.cli = Cli::Missing),
             ("cli-failed", |s| s.cli = Cli::Failed { message: "error: sandboxd is not running\nRun `sbx daemon start` and try again.".into() }),
             ("list-loading", |s| s.cli = sample_ready()),
@@ -518,6 +669,12 @@ fn app_with(backend: Backend) -> rune::App<State> {
             prefs,
             rex,
             settings_open: false,
+            settings_page: Page::default(),
+            openai: Account::Checking,
+            account_checks: Seq::default(),
+            key_entry: None,
+            account_busy: false,
+            account_error: None,
             draft: Draft::default(),
             backend,
             handle,
@@ -572,7 +729,16 @@ mod tests {
 
     /// The parts of a backend that never touch this Mac: no Rex, and settings kept in memory.
     fn offline() -> Backend {
-        Backend { check: sample_ready, list: list_samples, create: create_ok, find_rex: || None, prefs: Prefs::memory }
+        Backend {
+            check: sample_ready,
+            list: list_samples,
+            create: create_ok,
+            openai: |_| Ok(None),
+            save_key: |_, _| Ok(()),
+            remove_account: |_| Ok(()),
+            find_rex: || None,
+            prefs: Prefs::memory,
+        }
     }
 
     fn loaded(s: &State) -> bool { matches!(s.inventory, Inventory::Loaded(_)) }
@@ -1546,10 +1712,11 @@ mod tests {
         assert!(!dir.exists(), "nothing written");
     }
 
-    /// Clicks the radio button labelled `label`.
-    fn click_radio(rt: &mut Runtime<State>, label: &str) {
-        let [x, y, w, h] = rt.elements().into_iter().find(|e| e.role == "radio" && e.label.as_deref() == Some(label))
-            .unwrap_or_else(|| panic!("no {label} radio")).rect;
+    /// Picks `label` in Settings' Open sessions in control.
+    fn choose_open_in(rt: &mut Runtime<State>, label: &str) {
+        let [x, y, w, h] = rt.elements().into_iter()
+            .find(|e| e.path.contains("/settings-open-in/") && e.role == "radio" && e.label.as_deref() == Some(label))
+            .unwrap_or_else(|| panic!("no {label} choice")).rect;
         rt.pointer_down(x + w / 2.0, y + h / 2.0);
         rt.pointer_up(x + w / 2.0, y + h / 2.0);
         settle(rt);
@@ -1561,14 +1728,15 @@ mod tests {
         assert_eq!(text_of(&rt, "detail-open/label").as_deref(), Some("Open in Terminal"), "Terminal without Rex");
         click(&mut rt, "settings-button");
         assert!(rt.state.settings_open);
-        assert!(!rt.elements().iter().any(|e| e.role == "radio" && e.label.as_deref() == Some("Rex")), "Rex only when installed");
-        click(&mut rt, "settings-done");
+        assert_eq!(text_of(&rt, "settings-crumb").as_deref(), Some("General"));
+        assert!(rt.find("settings-open-in").is_none() && rt.find("settings-open-in-only").is_some(), "a menu only when Rex is installed");
+        click(&mut rt, "settings-close");
         assert!(!rt.state.settings_open);
 
         rt.update(|s, _| s.rex = Some(Rex { app: "/Applications/Rex.app".into(), cli: "/Applications/Rex.app/rex".into() }));
         rt.update(open_settings);
         settle(&mut rt);
-        click_radio(&mut rt, "Rex");
+        choose_open_in(&mut rt, "Rex");
         assert_eq!(rt.state.open_in, OpenIn::Rex);
         assert_eq!(rt.state.prefs.get::<OpenIn>("open_sessions_in"), Some(OpenIn::Rex), "saved");
         assert!(rt.find("settings-rex-note").is_some(), "says how Rex can switch to the session");
@@ -1646,5 +1814,154 @@ mod tests {
         rt.update(new_sandbox);
         settle(&mut rt);
         assert!(!rt.state.draft.is_open(), "⌘N does nothing without the CLI");
+    }
+
+    /// Opens Settings once sbx has said how the account is stored.
+    fn open_settings_checked(rt: &mut Runtime<State>) {
+        wait_until(rt, |s| s.openai != Account::Checking);
+        click(rt, "settings-button");
+        click(rt, "settings-nav-accounts");
+        assert_eq!(text_of(rt, "settings-crumb").as_deref(), Some("Accounts"));
+        wait_until(rt, |s| s.openai != Account::Checking && !s.account_busy);
+    }
+
+    #[test]
+    fn settings_saves_an_api_key_through_sbx_and_forgets_it() {
+        static STORED: Mutex<Option<String>> = Mutex::new(None);
+        static SAVED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        fn openai(_: &Path) -> Result<Option<String>, String> { Ok(STORED.lock().unwrap().clone()) }
+        fn save(_: &Path, key: &str) -> Result<(), String> {
+            SAVED.lock().unwrap().push(key.to_owned());
+            *STORED.lock().unwrap() = Some("service".into());
+            Ok(())
+        }
+        fn remove(_: &Path) -> Result<(), String> {
+            *STORED.lock().unwrap() = None;
+            Ok(())
+        }
+        let mut rt = launch_with((900.0, 600.0), Backend { openai, save_key: save, remove_account: remove, ..offline() });
+        wait_until(&mut rt, loaded);
+        open_settings_checked(&mut rt);
+        assert_eq!(text_of(&rt, "account-status").as_deref(), Some("Not set up. Codex starts signed out."));
+        assert!(rt.find("account-key").is_none(), "no key field until Use API Key…");
+
+        click(&mut rt, "account-use-key");
+        assert!(rt.find("account-use-key").is_none() && rt.find("account-sign-in").is_none());
+        rt.paste("  sk-test 123\n");
+        settle(&mut rt);
+        click(&mut rt, "account-key-save");
+        assert!(rt.state.key_entry.is_none(), "the typed key is dropped as it goes to sbx");
+        wait_until(&mut rt, |s| !s.account_busy && s.openai == Account::Stored("service".into()));
+        assert_eq!(*SAVED.lock().unwrap(), ["sk-test 123"], "trimmed");
+        assert_eq!(text_of(&rt, "account-status").as_deref(), Some("API key saved"));
+        assert!(rt.find("account-key").is_none());
+
+        click(&mut rt, "account-remove");
+        wait_until(&mut rt, |s| !s.account_busy && s.openai == Account::Missing);
+        assert!(rt.find("account-use-key").is_some(), "offers setup again");
+        assert!(rt.find("account-error").is_none());
+    }
+
+    #[test]
+    fn a_key_sbx_refuses_says_why_and_a_blank_one_isnt_sent() {
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        fn refuse(_: &Path, _: &str) -> Result<(), String> {
+            CALLS.fetch_add(1, Ordering::SeqCst);
+            Err("sbx secret set didn't work: error: keychain is locked".into())
+        }
+        let mut rt = launch_with((900.0, 600.0), Backend { save_key: refuse, ..offline() });
+        wait_until(&mut rt, loaded);
+        open_settings_checked(&mut rt);
+        click(&mut rt, "account-use-key");
+        rt.paste("   ");
+        settle(&mut rt);
+        click(&mut rt, "account-key-save");
+        press(&mut rt, Key::Enter);
+        assert_eq!(CALLS.load(Ordering::SeqCst), 0, "nothing to save");
+        assert!(rt.state.key_entry.is_some());
+
+        rt.paste("sk-test");
+        press(&mut rt, Key::Enter);
+        wait_until(&mut rt, |s| !s.account_busy && s.account_error.is_some());
+        assert_eq!(CALLS.load(Ordering::SeqCst), 1);
+        assert_eq!(text_of(&rt, "account-error").as_deref(), Some("sbx secret set didn't work: error: keychain is locked"));
+        assert_eq!(rt.state.openai, Account::Missing);
+    }
+
+    #[test]
+    fn a_key_left_unsaved_goes_with_esc_or_closing_settings() {
+        let mut rt = runtime((900.0, 600.0));
+        open_settings_checked(&mut rt);
+        click(&mut rt, "account-use-key");
+        rt.paste("sk-half-typed");
+        press(&mut rt, Key::Escape);
+        assert!(rt.state.key_entry.is_none(), "Esc in the field cancels the key");
+        assert!(rt.state.settings_open, "and leaves Settings open");
+
+        click(&mut rt, "account-use-key");
+        rt.paste("sk-half-typed");
+        settle(&mut rt);
+        click(&mut rt, "settings-close");
+        assert!(!rt.state.settings_open);
+        assert!(rt.state.key_entry.is_none(), "closing Settings forgets it");
+        click(&mut rt, "settings-button");
+        assert_eq!(rt.state.settings_page, Page::Accounts, "Settings opens on the page it was left on");
+        assert!(rt.find("account-key").is_none());
+
+        click(&mut rt, "account-use-key");
+        rt.paste("sk-half-typed");
+        settle(&mut rt);
+        click(&mut rt, "settings-nav-general");
+        assert!(rt.find("account-status").is_none() && rt.find("settings-open-in-only").is_some(), "General shows");
+        assert!(rt.state.key_entry.is_none(), "leaving Accounts forgets it too");
+    }
+
+    #[test]
+    fn sign_in_with_chatgpt_runs_sbxs_sign_in_in_terminal() {
+        let mut rt = runtime((900.0, 600.0));
+        let dir = scripts_dir(&mut rt, "sign-in");
+        open_settings_checked(&mut rt);
+        click(&mut rt, "account-sign-in");
+        let script = dir.join("Sign_in_to_OpenAI.command");
+        assert_eq!(opened_paths(&mut rt), std::slice::from_ref(&script));
+        let written = std::fs::read_to_string(&script).unwrap();
+        assert!(written.contains("\n/opt/homebrew/bin/sbx secret set openai --oauth\n"), "{written}");
+        assert!(written.contains("read _"), "stays open to show how it went: {written}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn coming_back_from_signing_in_checks_the_account_again() {
+        static STORED: Mutex<Option<String>> = Mutex::new(None);
+        fn openai(_: &Path) -> Result<Option<String>, String> { Ok(STORED.lock().unwrap().clone()) }
+        let mut rt = launch_with((900.0, 600.0), Backend { openai, ..offline() });
+        wait_until(&mut rt, loaded);
+        open_settings_checked(&mut rt);
+        assert_eq!(rt.state.openai, Account::Missing);
+        rt.window_focus(false);
+        settle(&mut rt);
+        *STORED.lock().unwrap() = Some("oauth".into());
+        rt.window_focus(true);
+        wait_until(&mut rt, |s| s.openai == Account::Stored("oauth".into()));
+        assert_eq!(text_of(&rt, "account-status").as_deref(), Some("Signed in with ChatGPT"));
+    }
+
+    #[test]
+    fn new_sandbox_warns_only_while_codex_would_start_signed_out() {
+        let mut rt = runtime((900.0, 600.0));
+        wait_until(&mut rt, |s| s.openai == Account::Missing);
+        open_new_sandbox(&mut rt);
+        assert!(rt.find("new-signed-out").is_some());
+        click(&mut rt, "new-cancel");
+
+        let mut rt = launch_with((900.0, 600.0), Backend { openai: |_| Ok(Some("service".into())), ..offline() });
+        wait_until(&mut rt, |s| loaded(s) && s.openai != Account::Checking);
+        open_new_sandbox(&mut rt);
+        assert!(rt.find("new-signed-out").is_none());
+
+        let mut rt = launch_with((900.0, 600.0), Backend { openai: |_| Err("sbx secret ls didn't work".into()), ..offline() });
+        wait_until(&mut rt, |s| loaded(s) && s.openai != Account::Checking);
+        open_new_sandbox(&mut rt);
+        assert!(rt.find("new-signed-out").is_none(), "not when sbx couldn't say");
     }
 }

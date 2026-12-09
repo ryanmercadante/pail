@@ -1,6 +1,6 @@
-//! Opening a sandbox's agent in Rex, through the `rex` command-line tool inside Rex.app. Each
-//! sandbox gets a Rex session named after it: the first open creates it, and later ones add a tab
-//! to it. Rex shows the session straight away when its Remote Control setting allows Pail to ask;
+//! Running a [`Job`] in Rex, through the `rex` command-line tool inside Rex.app. Each job title
+//! (a sandbox's name, for its agent) gets a Rex session named after it: the first run creates it,
+//! and later ones add a tab to it. Rex shows the session straight away when its Remote Control setting allows Pail to ask;
 //! otherwise it's in Rex's sidebar. Everything here blocks, so the app calls it from a background
 //! task.
 
@@ -11,7 +11,9 @@ use std::time::Duration;
 use serde::Deserialize;
 
 use crate::process;
+#[cfg(test)]
 use crate::sandbox::Sandbox;
+use crate::session::Job;
 
 /// How long each `rex` call gets. Rex's own limit for a request is 10 seconds.
 const TIMEOUT: Duration = Duration::from_secs(15);
@@ -36,28 +38,38 @@ pub fn find() -> Option<Rex> {
     })
 }
 
-/// Opens `sandbox`'s agent in its Rex session, running `sbx run --name NAME` from its first
-/// workspace.
-pub fn open(rex: &Path, sbx: &Path, sandbox: &Sandbox) -> Result<(), String> {
-    open_with(rex, sbx, sandbox, TIMEOUT)
+/// Runs `job` in its Rex session, from its folder.
+pub fn open(rex: &Path, job: &Job) -> Result<(), String> {
+    open_with(rex, job, TIMEOUT)
 }
 
-fn open_with(rex: &Path, sbx: &Path, sandbox: &Sandbox, timeout: Duration) -> Result<(), String> {
-    let name = sandbox.name.as_str();
-    let cwd = workspace(sandbox);
-    let agent: [&OsStr; 5] = ["--".as_ref(), sbx.as_ref(), "run".as_ref(), "--name".as_ref(), name.as_ref()];
+/// `sandbox`'s agent, as [`open`] runs it.
+#[cfg(test)]
+fn agent_with(rex: &Path, sbx: &Path, sandbox: &Sandbox, timeout: Duration) -> Result<(), String> {
+    open_with(rex, &Job::agent(sbx, sandbox), timeout)
+}
+
+fn open_with(rex: &Path, job: &Job, timeout: Duration) -> Result<(), String> {
+    let name = job.title.as_str();
+    let cwd = folder(job.cwd.as_deref());
+    let keep: &[&OsStr] = if job.keep_open { &["--keep-open".as_ref()] } else { &[] };
+    let command = std::iter::once(OsStr::new("--")).chain(job.argv.iter().map(OsStr::new));
     let session = match sessions(rex, timeout)?.into_iter().find(|s| s.label == name) {
         Some(session) => {
             let mut args: Vec<&OsStr> = vec!["window".as_ref(), "new".as_ref(), "--session".as_ref(), session.session_id.as_ref(),
-                "--cwd".as_ref(), cwd.as_ref(), name.as_ref()];
-            args.extend(agent);
+                "--cwd".as_ref(), cwd.as_ref()];
+            args.extend(keep);
+            args.push(name.as_ref());
+            args.extend(command);
             call(rex, &args, timeout)?;
             session.session_id
         }
         None => {
             let mut args: Vec<&OsStr> = vec!["new".as_ref(), "--cwd".as_ref(), cwd.as_ref(), "--window".as_ref(), name.as_ref(),
-                "--json".as_ref(), name.as_ref()];
-            args.extend(agent);
+                "--json".as_ref()];
+            args.extend(keep);
+            args.push(name.as_ref());
+            args.extend(command);
             let out = call(rex, &args, timeout)?;
             #[derive(Deserialize)]
             struct Created { session_id: String }
@@ -70,10 +82,10 @@ fn open_with(rex: &Path, sbx: &Path, sandbox: &Sandbox, timeout: Duration) -> Re
     Ok(())
 }
 
-/// The sandbox's first workspace while it's a folder, otherwise the home folder.
-fn workspace(sandbox: &Sandbox) -> PathBuf {
+/// `cwd` while it's a folder, otherwise the home folder.
+fn folder(cwd: Option<&str>) -> PathBuf {
     let home = || std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"));
-    sandbox.workspaces.first().map(PathBuf::from).filter(|w| w.is_dir()).unwrap_or_else(home)
+    cwd.map(PathBuf::from).filter(|w| w.is_dir()).unwrap_or_else(home)
 }
 
 #[derive(Deserialize)]
@@ -181,7 +193,7 @@ esac
         let work = fake.dir.join("My Website");
         std::fs::create_dir_all(&work).unwrap();
         let sbx = Path::new("/opt/homebrew/bin/sbx");
-        assert_eq!(open_with(&fake.cli(), sbx, &sandbox("codex-my-website", &work), TIMEOUT), Ok(()));
+        assert_eq!(agent_with(&fake.cli(), sbx, &sandbox("codex-my-website", &work), TIMEOUT), Ok(()));
         assert_eq!(fake.calls(), [
             "ls|--json|".to_owned(),
             format!("new|--cwd|{}|--window|codex-my-website|--json|codex-my-website|--|/opt/homebrew/bin/sbx|run|--name|codex-my-website|", work.display()),
@@ -194,15 +206,25 @@ esac
     fn a_later_open_adds_a_tab_to_its_session() {
         let fake = Fake::new("again", r#"{"sessions":[{"session_id":"session:other","label":"shy-forest"},{"session_id":"session:mine","label":"codex-pail"}]}"#, false);
         let work = fake.dir.clone();
-        assert_eq!(open_with(&fake.cli(), Path::new("/opt/sbx"), &sandbox("codex-pail", &work), TIMEOUT), Ok(()));
+        assert_eq!(agent_with(&fake.cli(), Path::new("/opt/sbx"), &sandbox("codex-pail", &work), TIMEOUT), Ok(()));
         assert_eq!(fake.calls()[1], format!("window|new|--session|session:mine|--cwd|{}|codex-pail|--|/opt/sbx|run|--name|codex-pail|", work.display()));
         assert_eq!(fake.calls()[3], "--client|client:app|do|session.select|session_id=session:mine|");
     }
 
     #[test]
+    fn a_job_kept_open_keeps_its_tab() {
+        let fake = Fake::new("keep", NO_SESSIONS, false);
+        let job = Job { title: "Sign in to OpenAI".into(), purpose: "sign in".into(), cwd: None,
+            argv: vec!["/opt/sbx".into(), "secret".into(), "set".into(), "openai".into(), "--oauth".into()], keep_open: true };
+        assert_eq!(open_with(&fake.cli(), &job, TIMEOUT), Ok(()));
+        let home = std::env::var("HOME").unwrap();
+        assert_eq!(fake.calls()[1], format!("new|--cwd|{home}|--window|Sign in to OpenAI|--json|--keep-open|Sign in to OpenAI|--|/opt/sbx|secret|set|openai|--oauth|"));
+    }
+
+    #[test]
     fn a_refused_switch_still_opens_the_session() {
         let fake = Fake::new("no-remote", NO_SESSIONS, true);
-        assert_eq!(open_with(&fake.cli(), Path::new("/opt/sbx"), &sandbox("codex-pail", &fake.dir), TIMEOUT), Ok(()));
+        assert_eq!(agent_with(&fake.cli(), Path::new("/opt/sbx"), &sandbox("codex-pail", &fake.dir), TIMEOUT), Ok(()));
         assert_eq!(fake.calls().len(), 4);
     }
 
@@ -210,7 +232,7 @@ esac
     fn a_missing_workspace_starts_at_home() {
         let fake = Fake::new("gone", NO_SESSIONS, false);
         let home = std::env::var("HOME").unwrap();
-        open_with(&fake.cli(), Path::new("/opt/sbx"), &sandbox("codex-gone", Path::new("/nowhere/at/all")), TIMEOUT).unwrap();
+        agent_with(&fake.cli(), Path::new("/opt/sbx"), &sandbox("codex-gone", Path::new("/nowhere/at/all")), TIMEOUT).unwrap();
         assert!(fake.calls()[1].starts_with(&format!("new|--cwd|{home}|")), "{}", fake.calls()[1]);
     }
 
@@ -221,9 +243,9 @@ esac
         let cli = dir.join("rex");
         std::fs::write(&cli, "#!/bin/sh\necho 'error: can'\\''t reach the Rex server' >&2\nexit 1\n").unwrap();
         std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert_eq!(open_with(&cli, Path::new("/opt/sbx"), &sandbox("x1", &dir), TIMEOUT), Err("error: can't reach the Rex server".into()));
+        assert_eq!(agent_with(&cli, Path::new("/opt/sbx"), &sandbox("x1", &dir), TIMEOUT), Err("error: can't reach the Rex server".into()));
         std::fs::write(&cli, "#!/bin/sh\necho 'not json'\n").unwrap();
-        let message = open_with(&cli, Path::new("/opt/sbx"), &sandbox("x1", &dir), TIMEOUT).unwrap_err();
+        let message = agent_with(&cli, Path::new("/opt/sbx"), &sandbox("x1", &dir), TIMEOUT).unwrap_err();
         assert!(message.starts_with("`rex ls --json` printed something Pail doesn't understand"), "{message}");
         let _ = std::fs::remove_dir_all(&dir);
     }

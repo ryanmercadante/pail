@@ -2,7 +2,7 @@
 //! here blocks, so the app calls it from a background task.
 
 use std::ffi::OsStr;
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::sync::mpsc::{self, Receiver};
@@ -15,8 +15,22 @@ pub const FAILURE_LINES: usize = 12;
 /// punctuation in names and paths need no quoting. It gets no input, and one that hasn't
 /// finished within `timeout` is killed.
 pub fn output<A: AsRef<OsStr>>(program: &Path, args: &[A], timeout: Duration) -> io::Result<Output> {
+    output_with(program, args, None, timeout)
+}
+
+/// [`output`], with `input` written to the command's standard input, so a secret never appears
+/// among its arguments, where other processes could read it.
+pub fn output_with<A: AsRef<OsStr>>(program: &Path, args: &[A], input: Option<Vec<u8>>, timeout: Duration) -> io::Result<Output> {
+    let stdin = if input.is_some() { Stdio::piped() } else { Stdio::null() };
     let mut child = Command::new(program).args(args)
-        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+        .stdin(stdin).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    if let (Some(input), Some(mut pipe)) = (input, child.stdin.take()) {
+        // On a thread of its own, so a command that doesn't read can't block Pail; the pipe
+        // closes when the thread is done, which ends the input.
+        std::thread::spawn(move || {
+            let _ = pipe.write_all(&input);
+        });
+    }
     // Read both pipes as they fill, so a chatty command can't block on a full one.
     let (stdout, stderr) = (drain(child.stdout.take()), drain(child.stderr.take()));
     let deadline = Instant::now() + timeout;
