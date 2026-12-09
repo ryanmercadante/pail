@@ -10,9 +10,12 @@ mod detail;
 mod inventory;
 mod new_sandbox;
 mod notice;
+mod process;
+mod rex;
 mod sandbox;
 mod sbx;
 mod session;
+mod settings;
 mod setup;
 mod shell;
 mod status;
@@ -26,6 +29,9 @@ use rune_kit::{IconButton, IconButtonVariant, Kit};
 
 use inventory::Inventory;
 use new_sandbox::{AGENT, Draft};
+use rex::Rex;
+use rune::prefs::Prefs;
+use settings::OpenIn;
 use sandbox::Sandbox;
 use sbx::Cli;
 
@@ -53,6 +59,13 @@ const OPEN_WAKE: WakeKey = WakeKey::new(2);
 /// then behind Terminal and refreshing slowly.
 const OPEN_REFRESH: f64 = 3.0;
 
+/// Settings' icon: two sliders.
+static SETTINGS_ICON: Icon = Icon {
+    name: "pail-settings",
+    view: 16.0,
+    body: r#"<path d="M2.5 5h11M2.5 11h11" stroke="currentColor" stroke-linecap="round"/><circle cx="10" cy="5" r="1.75" fill="var(--bg, #000)" stroke="currentColor"/><circle cx="6" cy="11" r="1.75" fill="var(--bg, #000)" stroke="currentColor"/>"#,
+};
+
 /// New Sandbox's icon: a pencil over an open square, as compose buttons draw it.
 static NEW_ICON: Icon = Icon {
     name: "pail-new",
@@ -67,9 +80,19 @@ struct Backend {
     list: fn(&Path) -> Result<Vec<Sandbox>, String>,
     /// The CLI, the new sandbox's name, its agent and its folder.
     create: fn(&Path, &str, &str, &Path) -> Result<(), String>,
+    /// Rex, when it's installed.
+    find_rex: fn() -> Option<Rex>,
+    /// Where settings are kept.
+    prefs: fn() -> Prefs,
 }
 
-const SBX: Backend = Backend { check: sbx::check, list: sbx::list, create: sbx::create };
+const SBX: Backend = Backend {
+    check: sbx::check,
+    list: sbx::list,
+    create: sbx::create,
+    find_rex: rex::find,
+    prefs: || Prefs::open(settings::PREFS_ID),
+};
 
 struct State {
     /// Kept in points, so resizing the window leaves the sidebar's width alone.
@@ -96,6 +119,14 @@ struct State {
     open_failed: Option<(String, String)>,
     /// Where Open in Terminal writes its scripts.
     scripts: PathBuf,
+    /// Pail's saved settings.
+    prefs: Prefs,
+    /// Which app Open uses, as chosen in Settings.
+    open_in: OpenIn,
+    /// Rex, when it's installed.
+    rex: Option<Rex>,
+    /// The Settings dialog is showing.
+    settings_open: bool,
     /// The New Sandbox form, shown as a dialog while open.
     draft: Draft,
     backend: Backend,
@@ -211,38 +242,59 @@ fn focus_changed(s: &mut State, focused: bool, tx: &mut Tx) {
     }
 }
 
-/// Open in Terminal: writes the selected sandbox's script off the UI thread, then opens it.
-/// Pressing again within [`OPEN_COOLDOWN`] seconds does nothing.
+/// The app Open uses: the one chosen in Settings, or Terminal when that's Rex and Rex has gone.
+fn open_in(s: &State) -> OpenIn {
+    if s.rex.is_some() { s.open_in } else { OpenIn::Terminal }
+}
+
+/// Open: opens the selected sandbox's agent in Terminal or Rex, off the UI thread, then brings
+/// that app to the front. Pressing again within [`OPEN_COOLDOWN`] seconds does nothing.
 fn open_session(s: &mut State, tx: &mut Tx) {
     let Cli::Ready { path, .. } = &s.cli else { return };
     let Some(sandbox) = s.selected.as_deref().and_then(|name| rows(s).iter().find(|r| r.name == name)) else { return };
     if s.opening_until.is_some() { return }
-    let (sbx, sandbox, dir) = (path.clone(), sandbox.clone(), s.scripts.clone());
+    let (sbx, sandbox, dir, rex) = (path.clone(), sandbox.clone(), s.scripts.clone(), s.rex.clone());
     let name = sandbox.name.clone();
+    let app = open_in(s);
     let until = tx.clock() + OPEN_COOLDOWN;
     s.opening_until = Some(until);
     s.open_failed = None;
     tx.wake_after_key(OPEN_WAKE, std::time::Duration::from_secs_f64(OPEN_COOLDOWN));
+    // Each way ends with something for macOS to open: Terminal's script, or Rex itself.
     let work = move || {
-        let written = session::write(&dir, &sbx, &sandbox).map_err(|e| format!("Couldn't write the script for Terminal: {e}"));
-        (sandbox.name, written)
+        let opened = match (app, rex) {
+            (OpenIn::Rex, Some(rex)) => rex::open(&rex.cli, &sbx, &sandbox).map(|()| rex.app)
+                .map_err(|e| format!("Rex didn't open the session: {e}")),
+            _ => session::write(&dir, &sbx, &sandbox).map_err(|e| format!("Couldn't write the script for Terminal: {e}")),
+        };
+        (sandbox.name, opened)
     };
     if let Err(message) = in_background(s, "open session", work, opened) {
         s.open_failed = Some((name, message));
     }
 }
 
-fn opened(s: &mut State, (name, script): (String, Result<PathBuf, String>), tx: &mut Tx) {
-    let opened = script.and_then(|path| tx.open_path(&path).map_err(|e| format!("Couldn't open Terminal: {e:?}")));
+fn opened(s: &mut State, (name, opened): (String, Result<PathBuf, String>), tx: &mut Tx) {
+    let opened = opened.and_then(|path| tx.open_path(&path).map_err(|e| format!("Couldn't open {}: {e:?}", path.display())));
     match opened {
         Ok(()) => s.next_poll = s.next_poll.min(tx.clock() + OPEN_REFRESH),
         Err(message) => s.open_failed = Some((name, message)),
     }
 }
 
+/// Settings… (⌘,), and the button in the sidebar's footer. Not over the New Sandbox form.
+fn open_settings(s: &mut State, _: &mut Tx) {
+    if !s.draft.is_open() { s.settings_open = true }
+}
+
+fn pick_open_in(s: &mut State, choice: OpenIn) {
+    s.open_in = choice;
+    choice.save(&mut s.prefs);
+}
+
 /// New Sandbox: opens the form, with the name field focused.
 fn new_sandbox(s: &mut State, tx: &mut Tx) {
-    if !matches!(s.cli, Cli::Ready { .. }) { return }
+    if !matches!(s.cli, Cli::Ready { .. }) || s.settings_open { return }
     s.draft.open();
     tx.focus("new-name", false);
 }
@@ -328,7 +380,7 @@ fn step_selection(s: &mut State, by: isize, tx: &mut Tx) -> bool {
 /// While the list has focus it moves the selection itself; this covers the arrows before
 /// anything has focus, such as right after launch.
 fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if ev.mods != Mods::default() { return false }
+    if ev.mods != Mods::default() || s.settings_open { return false }
     // Esc closes the form, also from its name field.
     if s.draft.is_open() {
         // Not while creating: `Draft::close` waits for `sbx create`.
@@ -366,17 +418,21 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                     .child(text("Sandboxes").font(k.ty.small_medium).color(k.c.text_faint).grow(1.0))
                     .child(IconButton::new(&NEW_ICON).variant(IconButtonVariant::Ghost).label("New Sandbox").help("New Sandbox (⌘N)")
                         .on_press_tx(new_sandbox).build(&k).key("new-sandbox-button")))
-                .footer(col().gap(2.0)
-                    .children(s.refresh_failed.as_ref().map(|message| {
-                        text("Couldn't refresh").key("refresh-failed").font(k.ty.small).color(k.c.warning.fg).help(message.clone())
-                    }))
-                    .child(text(format!("sbx {version}")).key("cli-version").font(k.ty.small).color(k.c.text_faint)));
+                .footer(row().w_full().gap(8.0).center_y()
+                    .child(col().gap(2.0).grow(1.0)
+                        .children(s.refresh_failed.as_ref().map(|message| {
+                            text("Couldn't refresh").key("refresh-failed").font(k.ty.small).color(k.c.warning.fg).help(message.clone())
+                        }))
+                        .child(text(format!("sbx {version}")).key("cli-version").font(k.ty.small).color(k.c.text_faint)))
+                    .child(IconButton::new(&SETTINGS_ICON).variant(IconButtonVariant::Ghost).label("Settings").help("Settings (⌘,)")
+                        .on_press_tx(open_settings).build(&k).key("settings-button")));
             new_sandbox::dialog(&s.draft, rows(s), &k, &mut layer,
                 new_sandbox::Actions { access: |s: &mut State| &mut s.draft, choose: choose_folder, create });
             match rows(s) {
                 [] => inventory::view(&s.inventory, &k, |s: &mut State, _: &mut Tx| start_list(s)),
                 rows => detail::view(s.selected.as_deref().and_then(|name| rows.iter().find(|r| r.name == name)), &k,
                     detail::Open {
+                        app: open_in(s).label(),
                         opening: s.opening_until.is_some(),
                         error: s.open_failed.as_ref().filter(|(name, _)| s.selected.as_ref() == Some(name)).map(|(_, why)| why.clone()),
                         press: open_session,
@@ -385,6 +441,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         }
         cli => setup::view(cli, &k, |s: &mut State, _: &mut Tx| start_check(s)),
     };
+    settings::dialog(s.settings_open, open_in(s), s.rex.is_some(), &k, &mut layer, pick_open_in, |s: &mut State| s.settings_open = false);
     let window = SplitView::new(card)
         .sidebar(&s.sidebar, |s: &mut State| &mut s.sidebar, sidebar.build(&k))
         .titlebar_inset(cx.titlebar_inset())
@@ -421,6 +478,12 @@ fn app_with(backend: Backend) -> rune::App<State> {
                 s.draft.choose("/Users/dev/code/My Website".into());
                 s.draft.error = Some("error: sandbox 'codex-my-website' already exists; connect to the existing sandbox\n  try: sbx run --name codex-my-website".into());
             }),
+            ("settings", |s| {
+                sample_scene(s, None);
+                s.rex = Some(Rex { app: "/Applications/Rex.app".into(), cli: "/Applications/Rex.app/rex".into() });
+                s.open_in = OpenIn::Rex;
+                s.settings_open = true;
+            }),
             ("cli-missing", |s| s.cli = Cli::Missing),
             ("cli-failed", |s| s.cli = Cli::Failed { message: "error: sandboxd is not running\nRun `sbx daemon start` and try again.".into() }),
             ("list-loading", |s| s.cli = sample_ready()),
@@ -435,30 +498,39 @@ fn app_with(backend: Backend) -> rune::App<State> {
     let chrome = Chrome { full_size_content: true, traffic_lights: Some((16.0, 25.0)), drag_regions: true };
     let app = rune::App::new(spec).chrome(chrome);
     let (handle, ready) = (app.handle(), app.handle());
-    app.init(move || State {
-        sidebar: PaneState::new(SIDEBAR_DEFAULT).range(SIDEBAR_MIN, SIDEBAR_MAX),
-        selected: None,
-        cli: Cli::Checking,
-        inventory: Inventory::Loading,
-        checks: Seq::default(),
-        listings: Seq::default(),
-        listing: false,
-        focused: true,
-        next_poll: 0.0,
-        refresh_failed: None,
-        opening_until: None,
-        open_failed: None,
-        scripts: session::scripts_dir(),
-        draft: Draft::default(),
-        backend,
-        handle,
+    app.init(move || {
+        let (prefs, rex) = ((backend.prefs)(), (backend.find_rex)());
+        State {
+            sidebar: PaneState::new(SIDEBAR_DEFAULT).range(SIDEBAR_MIN, SIDEBAR_MAX),
+            selected: None,
+            cli: Cli::Checking,
+            inventory: Inventory::Loading,
+            checks: Seq::default(),
+            listings: Seq::default(),
+            listing: false,
+            focused: true,
+            next_poll: 0.0,
+            refresh_failed: None,
+            opening_until: None,
+            open_failed: None,
+            scripts: session::scripts_dir(),
+            open_in: OpenIn::saved(&prefs, rex.is_some()),
+            prefs,
+            rex,
+            settings_open: false,
+            draft: Draft::default(),
+            backend,
+            handle,
+        }
     })
     // The first check starts once the window is up, so launch never waits on it.
     .on_ready(move |_| ready.update(|s, _| start_check(s)))
     .on_focus(focus_changed)
     .menu_item(MenuItem::new("New Sandbox…", new_sandbox).id("new-sandbox").menu("File")
         .key_equivalent("cmd+n".parse().expect("a valid shortcut")))
-    .menu_item(MenuItem::new("Open in Terminal", open_session).id("open-session").menu("File")
+    .menu_item(MenuItem::new("Settings…", open_settings).id("settings")
+        .key_equivalent("cmd+,".parse().expect("a valid shortcut")))
+    .menu_item(MenuItem::new("Open Session", open_session).id("open-session").menu("File")
         .key_equivalent("cmd+o".parse().expect("a valid shortcut")))
     .menu_item(MenuItem::new("Refresh", |s, _| refresh(s)).id("refresh").menu("View")
         .key_equivalent("cmd+r".parse().expect("a valid shortcut")))
@@ -498,6 +570,11 @@ mod tests {
 
     fn create_ok(_: &Path, _: &str, _: &str, _: &Path) -> Result<(), String> { Ok(()) }
 
+    /// The parts of a backend that never touch this Mac: no Rex, and settings kept in memory.
+    fn offline() -> Backend {
+        Backend { check: sample_ready, list: list_samples, create: create_ok, find_rex: || None, prefs: Prefs::memory }
+    }
+
     fn loaded(s: &State) -> bool { matches!(s.inventory, Inventory::Loaded(_)) }
 
     /// The app once `sbx ls` has listed the samples, through the same background calls as a launch.
@@ -510,7 +587,7 @@ mod tests {
 
     /// The app just launched, with `check` standing in for finding the CLI and the samples listed.
     fn launch(size: (f32, f32), check: fn() -> Cli) -> Runtime<State> {
-        launch_with(size, Backend { check, list: list_samples, create: create_ok })
+        launch_with(size, Backend { check, list: list_samples, create: create_ok, ..offline() })
     }
 
     fn launch_with(size: (f32, f32), backend: Backend) -> Runtime<State> {
@@ -817,7 +894,7 @@ mod tests {
         fn one(_: &Path) -> Result<Vec<Sandbox>, String> {
             Ok(vec![Sandbox { name: "opencode-learn".into(), status: "stopped".into(), agent: "opencode".into(), workspaces: vec!["/Users/dev/learn ai/starter".into()] }])
         }
-        let mut rt = launch_with((900.0, 600.0), Backend { check: sample_ready, list: one, create: create_ok });
+        let mut rt = launch_with((900.0, 600.0), Backend { check: sample_ready, list: one, create: create_ok, ..offline() });
         wait_until(&mut rt, loaded);
         assert!(rt.find("opencode-learn").is_some(), "its row is listed");
         assert_shows(&rt, &one(Path::new("/")).unwrap()[0]);
@@ -834,7 +911,7 @@ mod tests {
         }
 
         let hold = GO.lock().unwrap();
-        let mut rt = launch_with((900.0, 600.0), Backend { check: sample_ready, list: held_list, create: create_ok });
+        let mut rt = launch_with((900.0, 600.0), Backend { check: sample_ready, list: held_list, create: create_ok, ..offline() });
         wait_for(&mut rt, |cli| matches!(cli, Cli::Ready { .. }));
         assert_eq!(rt.state.inventory, Inventory::Loading);
         assert_eq!(text_of(&rt, "inventory/title").as_deref(), Some("Loading sandboxes…"));
@@ -854,7 +931,7 @@ mod tests {
             Ok(Vec::new())
         }
 
-        let mut rt = launch_with((900.0, 600.0), Backend { check: sample_ready, list: none, create: create_ok });
+        let mut rt = launch_with((900.0, 600.0), Backend { check: sample_ready, list: none, create: create_ok, ..offline() });
         wait_until(&mut rt, loaded);
         assert_eq!(text_of(&rt, "inventory/title").as_deref(), Some("No sandboxes yet"));
         assert_eq!(text_of(&rt, "detail-empty"), None, "not the nothing-selected card");
@@ -875,7 +952,7 @@ mod tests {
             }
         }
 
-        let mut rt = launch_with((900.0, 600.0), Backend { check: sample_ready, list: signed_out_then_in, create: create_ok });
+        let mut rt = launch_with((900.0, 600.0), Backend { check: sample_ready, list: signed_out_then_in, create: create_ok, ..offline() });
         wait_until(&mut rt, |s| matches!(s.inventory, Inventory::Failed(_)));
         assert_eq!(text_of(&rt, "inventory/title").as_deref(), Some("Couldn't list sandboxes"));
         assert_eq!(text_of(&rt, "inventory/code").as_deref(), Some("You are not signed in. Run: sbx login"));
@@ -929,7 +1006,7 @@ mod tests {
         static LISTED: Mutex<Vec<Sandbox>> = Mutex::new(Vec::new());
         fn current(_: &Path) -> Result<Vec<Sandbox>, String> { Ok(LISTED.lock().unwrap().clone()) }
         *LISTED.lock().unwrap() = samples();
-        let mut rt = launch_with((900.0, 600.0), Backend { check: sample_ready, list: current, create: create_ok });
+        let mut rt = launch_with((900.0, 600.0), Backend { check: sample_ready, list: current, create: create_ok, ..offline() });
         wait_until(&mut rt, loaded);
 
         LISTED.lock().unwrap()[0].status = "stopped".into();
@@ -947,7 +1024,7 @@ mod tests {
         static LISTED: Mutex<Vec<Sandbox>> = Mutex::new(Vec::new());
         fn current(_: &Path) -> Result<Vec<Sandbox>, String> { Ok(LISTED.lock().unwrap().clone()) }
         *LISTED.lock().unwrap() = samples();
-        let mut rt = launch_with((900.0, 600.0), Backend { check: sample_ready, list: current, create: create_ok });
+        let mut rt = launch_with((900.0, 600.0), Backend { check: sample_ready, list: current, create: create_ok, ..offline() });
         wait_until(&mut rt, loaded);
 
         rt.window_focus(false);
@@ -979,7 +1056,7 @@ mod tests {
             if HOLD.load(Ordering::SeqCst) { drop(GO.lock()) }
             Ok(samples())
         }
-        let mut rt = launch_with((900.0, 600.0), Backend { check: sample_ready, list: slow, create: create_ok });
+        let mut rt = launch_with((900.0, 600.0), Backend { check: sample_ready, list: slow, create: create_ok, ..offline() });
         wait_until(&mut rt, loaded);
 
         let go = GO.lock().unwrap();
@@ -998,7 +1075,7 @@ mod tests {
         fn flaky(_: &Path) -> Result<Vec<Sandbox>, String> {
             if FAIL.load(Ordering::SeqCst) { Err("error: sandboxd is not running".into()) } else { Ok(samples()) }
         }
-        let mut rt = launch_with((900.0, 600.0), Backend { check: sample_ready, list: flaky, create: create_ok });
+        let mut rt = launch_with((900.0, 600.0), Backend { check: sample_ready, list: flaky, create: create_ok, ..offline() });
         wait_until(&mut rt, loaded);
         click(&mut rt, &samples()[2].name);
 
@@ -1020,7 +1097,7 @@ mod tests {
         fn current(_: &Path) -> Result<Vec<Sandbox>, String> { Ok(LISTED.lock().unwrap().clone()) }
         *LISTED.lock().unwrap() = samples();
 
-        let mut rt = launch_with((900.0, 600.0), Backend { check: sample_ready, list: current, create: create_ok });
+        let mut rt = launch_with((900.0, 600.0), Backend { check: sample_ready, list: current, create: create_ok, ..offline() });
         wait_until(&mut rt, loaded);
         assert_eq!(text_of(&rt, "detail-sandbox/sandbox-status").as_deref(), Some("Running"));
 
@@ -1038,7 +1115,7 @@ mod tests {
         *LISTED.lock().unwrap() = samples();
         let third = samples()[3].clone();
 
-        let mut rt = launch_with((900.0, 600.0), Backend { check: sample_ready, list: current, create: create_ok });
+        let mut rt = launch_with((900.0, 600.0), Backend { check: sample_ready, list: current, create: create_ok, ..offline() });
         wait_until(&mut rt, loaded);
         click(&mut rt, &third.name);
         LISTED.lock().unwrap().push(Sandbox { name: "new-from-terminal".into(), ..Sandbox::default() });
@@ -1070,7 +1147,7 @@ mod tests {
             }
         }
 
-        let mut rt = launch_with((900.0, 600.0), Backend { check: sample_ready, list: old_then_new, create: create_ok });
+        let mut rt = launch_with((900.0, 600.0), Backend { check: sample_ready, list: old_then_new, create: create_ok, ..offline() });
         wait_until(&mut rt, loaded);
         let hold = HOLD_FIRST_REFRESH.lock().unwrap();
         rt.update(|s, _| refresh(s));
@@ -1227,7 +1304,7 @@ mod tests {
         fn list(_: &Path) -> Result<Vec<Sandbox>, String> {
             Ok(samples().into_iter().chain(MADE.lock().unwrap().iter().map(|(name, _, folder)| made(name, folder))).collect())
         }
-        let mut rt = launch_with((900.0, 600.0), Backend { check: sample_ready, list, create });
+        let mut rt = launch_with((900.0, 600.0), Backend { check: sample_ready, list, create, ..offline() });
         wait_until(&mut rt, loaded);
         open_new_sandbox(&mut rt);
         choose_in(&mut rt, Some("/Users/dev/code/My Website"));
@@ -1253,7 +1330,7 @@ mod tests {
             let created = (CALLS.load(Ordering::SeqCst) > 0).then(|| made("my-box", Path::new("/Users/dev/code/site")));
             Ok(samples().into_iter().chain(created).collect())
         }
-        let mut rt = launch_with((900.0, 600.0), Backend { check: sample_ready, list, create });
+        let mut rt = launch_with((900.0, 600.0), Backend { check: sample_ready, list, create, ..offline() });
         wait_until(&mut rt, loaded);
         open_new_sandbox(&mut rt);
         rt.paste("my-box");
@@ -1296,7 +1373,7 @@ mod tests {
             let made_since = TRIED.lock().unwrap().iter().map(|n| made(n, Path::new("/Users/dev/code/site"))).collect::<Vec<_>>();
             Ok(samples().into_iter().chain(made_since).collect())
         }
-        let mut rt = launch_with((900.0, 600.0), Backend { check: sample_ready, list, create });
+        let mut rt = launch_with((900.0, 600.0), Backend { check: sample_ready, list, create, ..offline() });
         wait_until(&mut rt, loaded);
         open_new_sandbox(&mut rt);
         choose_in(&mut rt, Some("/Users/dev/code/site"));
@@ -1328,7 +1405,7 @@ mod tests {
             CALLS.fetch_add(1, Ordering::SeqCst);
             Ok(())
         }
-        let mut rt = launch_with((900.0, 600.0), Backend { check: sample_ready, list: list_samples, create });
+        let mut rt = launch_with((900.0, 600.0), Backend { check: sample_ready, list: list_samples, create, ..offline() });
         wait_until(&mut rt, loaded);
         open_new_sandbox(&mut rt);
         click(&mut rt, "new-create");
@@ -1396,7 +1473,7 @@ mod tests {
             CALLS.fetch_add(1, Ordering::SeqCst);
             Ok(samples())
         }
-        let mut rt = launch_with((900.0, 600.0), Backend { check: sample_ready, list: counted, create: create_ok });
+        let mut rt = launch_with((900.0, 600.0), Backend { check: sample_ready, list: counted, create: create_ok, ..offline() });
         wait_until(&mut rt, loaded);
         let dir = scripts_dir(&mut rt, "open-refresh");
         // Behind other windows, after the refresh already due, the next is 30 s off.
@@ -1467,6 +1544,98 @@ mod tests {
         rt.update(open_session);
         assert!(opened_paths(&mut rt).is_empty());
         assert!(!dir.exists(), "nothing written");
+    }
+
+    /// Clicks the radio button labelled `label`.
+    fn click_radio(rt: &mut Runtime<State>, label: &str) {
+        let [x, y, w, h] = rt.elements().into_iter().find(|e| e.role == "radio" && e.label.as_deref() == Some(label))
+            .unwrap_or_else(|| panic!("no {label} radio")).rect;
+        rt.pointer_down(x + w / 2.0, y + h / 2.0);
+        rt.pointer_up(x + w / 2.0, y + h / 2.0);
+        settle(rt);
+    }
+
+    #[test]
+    fn settings_picks_the_app_open_uses_and_keeps_it() {
+        let mut rt = runtime((900.0, 600.0));
+        assert_eq!(text_of(&rt, "detail-open/label").as_deref(), Some("Open in Terminal"), "Terminal without Rex");
+        click(&mut rt, "settings-button");
+        assert!(rt.state.settings_open);
+        assert!(!rt.elements().iter().any(|e| e.role == "radio" && e.label.as_deref() == Some("Rex")), "Rex only when installed");
+        click(&mut rt, "settings-done");
+        assert!(!rt.state.settings_open);
+
+        rt.update(|s, _| s.rex = Some(Rex { app: "/Applications/Rex.app".into(), cli: "/Applications/Rex.app/rex".into() }));
+        rt.update(open_settings);
+        settle(&mut rt);
+        click_radio(&mut rt, "Rex");
+        assert_eq!(rt.state.open_in, OpenIn::Rex);
+        assert_eq!(rt.state.prefs.get::<OpenIn>("open_sessions_in"), Some(OpenIn::Rex), "saved");
+        assert!(rt.find("settings-rex-note").is_some(), "says how Rex can switch to the session");
+        press(&mut rt, Key::Escape);
+        assert!(!rt.state.settings_open, "Esc closes it");
+        assert_eq!(text_of(&rt, "detail-open/label").as_deref(), Some("Open in Rex"));
+
+        // Rex uninstalled since: Open falls back to Terminal and keeps the choice for its return.
+        rt.update(|s, _| s.rex = None);
+        settle(&mut rt);
+        assert_eq!(text_of(&rt, "detail-open/label").as_deref(), Some("Open in Terminal"));
+        assert_eq!(rt.state.open_in, OpenIn::Rex);
+    }
+
+    #[test]
+    fn settings_and_new_sandbox_dont_open_over_each_other() {
+        let mut rt = runtime((900.0, 600.0));
+        open_new_sandbox(&mut rt);
+        rt.update(open_settings);
+        assert!(!rt.state.settings_open);
+        click(&mut rt, "new-cancel");
+        rt.update(open_settings);
+        rt.update(new_sandbox);
+        assert!(rt.state.settings_open && !rt.state.draft.is_open());
+    }
+
+    #[test]
+    fn open_in_rex_opens_the_sandboxs_session_and_brings_rex_forward() {
+        let mut rt = runtime((900.0, 600.0));
+        let dir = scripts_dir(&mut rt, "rex");
+        std::fs::create_dir_all(&dir).unwrap();
+        // A stand-in rex that logs its arguments and knows no sessions yet.
+        let log = dir.join("calls.log");
+        let cli = dir.join("rex");
+        std::fs::write(&cli, format!("#!/bin/sh\nfor a in \"$@\"; do printf '%s|' \"$a\"; done >> '{}'\necho >> '{}'\ncase \"$1\" in\n  ls) echo '{{\"sessions\":[]}}' ;;\n  new) echo '{{\"session_id\":\"session:new\"}}' ;;\n  client) echo '{{\"clients\":[]}}' ;;\nesac\n", log.display(), log.display())).unwrap();
+        std::fs::set_permissions(&cli, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let app = dir.join("Rex.app");
+        rt.update(|s, _| {
+            s.rex = Some(Rex { app: app.clone(), cli: cli.clone() });
+            s.open_in = OpenIn::Rex;
+        });
+        click(&mut rt, "codex-pail");
+        click(&mut rt, "detail-open");
+        assert_eq!(opened_paths(&mut rt), std::slice::from_ref(&app), "Rex comes to the front");
+        let calls = std::fs::read_to_string(&log).unwrap();
+        assert!(calls.contains("new|--cwd|"), "{calls}");
+        assert!(calls.contains("|--window|codex-pail|--json|codex-pail|--|/opt/homebrew/bin/sbx|run|--name|codex-pail|"), "{calls}");
+        assert!(!dir.join("codex-pail.command").exists(), "no Terminal script");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_rex_failure_says_so_on_its_sandbox() {
+        let mut rt = runtime((900.0, 600.0));
+        let dir = scripts_dir(&mut rt, "rex-fails");
+        std::fs::create_dir_all(&dir).unwrap();
+        let cli = dir.join("rex");
+        std::fs::write(&cli, "#!/bin/sh\necho 'error: no Rex server is running' >&2\nexit 1\n").unwrap();
+        std::fs::set_permissions(&cli, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        rt.update(|s, _| {
+            s.rex = Some(Rex { app: dir.join("Rex.app"), cli: cli.clone() });
+            s.open_in = OpenIn::Rex;
+        });
+        click(&mut rt, "detail-open");
+        assert!(opened_paths(&mut rt).is_empty());
+        assert_eq!(text_of(&rt, "detail-open-error").as_deref(), Some("Rex didn't open the session: error: no Rex server is running"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

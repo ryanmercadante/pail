@@ -1,5 +1,5 @@
 //! The detail card's contents: the selected sandbox's name, status, workspaces and agent, and
-//! Open in Terminal.
+//! the button that opens its agent in Terminal or Rex.
 
 use rune::{El, TextStyle, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, Kit};
@@ -10,6 +10,8 @@ use crate::status;
 /// Open in Terminal for the card's sandbox: whether it's just been pressed, why it last failed,
 /// and what it does.
 pub struct Open<S> {
+    /// The app it opens in: Terminal or Rex.
+    pub app: &'static str,
     pub opening: bool,
     pub error: Option<String>,
     pub press: fn(&mut S, &mut Tx),
@@ -34,7 +36,7 @@ pub fn view<S: 'static>(sandbox: Option<&Sandbox>, k: &Kit, open: Open<S>) -> El
     let button = if open.opening {
         Button::new("Opening…").variant(ButtonVariant::Loading)
     } else {
-        Button::new("Open in Terminal").help(format!("Runs sbx run --name {} in Terminal", s.name)).on_press_tx(open.press)
+        Button::new(format!("Open in {}", open.app)).help(format!("Runs sbx run --name {} in {} (⌘O)", s.name, open.app)).on_press_tx(open.press)
     };
     col().key("detail-sandbox").w_full().padding(24.0).gap(16.0)
         .child(row().w_full().gap(16.0)

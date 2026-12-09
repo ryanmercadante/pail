@@ -2,13 +2,13 @@
 //! it from a background task.
 
 use std::ffi::{OsStr, OsString};
-use std::io::{self, Read};
+use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
-use std::sync::mpsc::{self, Receiver};
-use std::time::{Duration, Instant};
+use std::process::Output;
+use std::time::Duration;
 
+use crate::process::{self, last_lines};
 use crate::sandbox::Sandbox;
 
 /// The only supported install on macOS: `brew trust docker/tap`, then `brew install docker/tap/sbx`.
@@ -25,9 +25,6 @@ const TIMEOUT: Duration = Duration::from_secs(15);
 /// Creating can download the agent's image first: 37 seconds on a first Codex create here, two
 /// once it was cached. This leaves room for a slow network.
 const CREATE_TIMEOUT: Duration = Duration::from_secs(600);
-
-/// How much of a failed command's output Pail shows: the end, where the error usually is.
-const FAILURE_LINES: usize = 12;
 
 /// Homebrew's bin folders on Apple silicon and Intel. An app launched from Finder gets launchd's
 /// `PATH` (`/usr/bin:/bin:/usr/sbin:/sbin`), which has neither.
@@ -144,57 +141,15 @@ fn not_understood(command: &str, stdout: &[u8], why: Option<serde_json::Error>) 
     last_lines(format!("`{command}` printed something Pail doesn't understand{why}:\n{}", String::from_utf8_lossy(stdout).trim()))
 }
 
-/// Runs `sbx` with each argument passed as is, never through a shell, so spaces and punctuation in
-/// names and paths need no quoting. `--no-input` makes a command that would prompt fail instead,
-/// and one that hasn't finished within `timeout` is killed.
+/// Runs `sbx` through [`process::output`], with `--no-input` so a command that would prompt fails
+/// instead.
 fn run<A: AsRef<OsStr>>(sbx: &Path, args: &[A], timeout: Duration) -> io::Result<Output> {
-    let mut child = Command::new(sbx).arg("--no-input").args(args)
-        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
-    // Read both pipes as they fill, so a chatty command can't block on a full one.
-    let (stdout, stderr) = (drain(child.stdout.take()), drain(child.stderr.take()));
-    let deadline = Instant::now() + timeout;
-    let status = loop {
-        if let Some(status) = child.try_wait()? { break status }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            let command = args.first().map_or("sbx".to_owned(), |c| format!("sbx {}", c.as_ref().to_string_lossy()));
-            return Err(io::Error::new(io::ErrorKind::TimedOut, format!("{command} didn't finish within {} seconds.", timeout.as_secs_f32())));
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    };
-    // Something `sbx` started can keep the pipes open after it exits; don't wait past the deadline.
-    let rest = deadline.saturating_duration_since(Instant::now()).max(Duration::from_millis(100));
-    let read = |rx: Receiver<Vec<u8>>| rx.recv_timeout(rest).unwrap_or_default();
-    Ok(Output { status, stdout: read(stdout), stderr: read(stderr) })
+    let args: Vec<&OsStr> = std::iter::once("--no-input".as_ref()).chain(args.iter().map(AsRef::as_ref)).collect();
+    process::output(sbx, &args, timeout)
 }
 
-/// Reads `pipe` to its end on a thread of its own.
-fn drain(pipe: Option<impl Read + Send + 'static>) -> Receiver<Vec<u8>> {
-    let (tx, rx) = mpsc::channel();
-    if let Some(mut pipe) = pipe {
-        std::thread::spawn(move || {
-            let mut bytes = Vec::new();
-            let _ = pipe.read_to_end(&mut bytes);
-            let _ = tx.send(bytes);
-        });
-    }
-    rx
-}
-
-/// What a failed command said, preferring its error output, cut to its last few lines.
 fn failure(out: &Output) -> String {
-    let said = |bytes: &[u8]| Some(String::from_utf8_lossy(bytes).trim().to_owned()).filter(|s| !s.is_empty());
-    last_lines(said(&out.stderr).or_else(|| said(&out.stdout)).unwrap_or_else(|| format!("sbx {}", out.status)))
-}
-
-/// The last [`FAILURE_LINES`] lines of `text`, marked when cut.
-fn last_lines(text: String) -> String {
-    let lines: Vec<&str> = text.lines().collect();
-    match lines.len().checked_sub(FAILURE_LINES) {
-        Some(cut) if cut > 0 => format!("…\n{}", lines[cut..].join("\n")),
-        _ => text,
-    }
+    process::failure(Path::new("sbx"), out)
 }
 
 /// `{"client": {"version": "v0.55.0", ...}, "server": {...}}` gives `v0.55.0`.
@@ -209,6 +164,8 @@ fn parse_version(json: &[u8]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::process::FAILURE_LINES;
+    use std::time::Instant;
     use std::ffi::OsString;
 
     /// A fresh folder whose name has a space in it, removed when dropped.
