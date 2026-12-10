@@ -308,7 +308,7 @@ fn remove_asks_for_the_name_then_removes_only_that_sandbox() {
     rt.paste("l");
     settle(&mut rt);
     click(&mut rt, "remove-confirm");
-    wait_until(&mut rt, |s| s.removal.is_none() && !s.listing);
+    wait_until(&mut rt, |s| s.removal().is_none() && !s.listing);
     assert_eq!(*REMOVED.lock().unwrap(), ["codex-pail"]);
     assert!(rt.find("codex-pail").is_none(), "gone from the list");
     assert_eq!(rt.state.inventory.sandboxes().len(), samples().len() - 1, "only that one");
@@ -328,13 +328,13 @@ fn cancel_or_esc_keeps_the_sandbox() {
     rt.paste("codex-pail");
     settle(&mut rt);
     click(&mut rt, "remove-cancel");
-    assert!(rt.state.removal.is_none());
+    assert!(rt.state.removal().is_none());
 
     ask_to_remove(&mut rt, "codex-pail");
-    assert_eq!(rt.state.removal.as_ref().unwrap().typed.text, "", "a new confirmation starts empty");
+    assert_eq!(rt.state.removal().unwrap().typed.text, "", "a new confirmation starts empty");
     rt.paste("codex-pail");
     press(&mut rt, Key::Escape);
-    assert!(rt.state.removal.is_none(), "Esc closes it, even from the name field");
+    assert!(rt.state.removal().is_none(), "Esc closes it, even from the name field");
     assert_eq!(CALLS.load(Ordering::SeqCst), 0);
     assert!(rt.find("codex-pail").is_some());
     assert_eq!(rt.state.selected.as_deref(), Some("codex-pail"));
@@ -368,16 +368,16 @@ fn while_removing_it_removes_once_and_waits() {
     assert_eq!(text_of(&rt, "remove-confirm/label").as_deref(), Some("Removing…"));
     press(&mut rt, Key::Escape);
     click(&mut rt, "remove-cancel");
-    assert!(rt.state.removal.is_some(), "it can't be closed while sbx rm runs");
+    assert!(rt.state.removal().is_some(), "it can't be closed while sbx rm runs");
     rt.update(open_session);
     rt.update(new_sandbox);
     rt.update(open_settings);
     settle(&mut rt);
     assert!(opened_paths(&mut rt).is_empty(), "⌘O doesn't start the sandbox being removed");
-    assert!(!rt.state.draft.is_open() && !rt.state.settings_open, "no other dialog over it");
+    assert!(!rt.state.draft().is_some() && !rt.state.settings_open(), "no other dialog over it");
 
     drop(hold);
-    wait_until(&mut rt, |s| s.removal.is_none());
+    wait_until(&mut rt, |s| s.removal().is_none());
     assert_eq!(CALLS.load(Ordering::SeqCst), 1, "removed once");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -400,7 +400,7 @@ fn a_failed_removal_says_why_and_keeps_the_dialog() {
     rt.update(|s, tx| s.next_poll = tx.clock() + 1e6);
     let before = LISTS.load(Ordering::SeqCst);
     click(&mut rt, "remove-confirm");
-    wait_until(&mut rt, |s| s.removal.as_ref().is_some_and(|r| r.error.is_some()));
+    wait_until(&mut rt, |s| s.removal().is_some_and(|r| r.error.is_some()));
     assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("error: sandboxd is not running")), "sbx's error is shown");
     assert_eq!(text_of(&rt, "remove-confirm/label").as_deref(), Some("Remove"), "ready to try again");
     wait_until(&mut rt, |_| LISTS.load(Ordering::SeqCst) > before);
@@ -420,13 +420,13 @@ fn only_a_stopped_sandbox_can_be_removed() {
         click(&mut rt, name);
         assert!(rt.find("detail-remove").is_none(), "{name} has no Remove");
         rt.update(ask_remove);
-        assert!(rt.state.removal.is_none(), "the menu does nothing for {name}");
+        assert!(rt.state.removal().is_none(), "the menu does nothing for {name}");
     }
     // Not over the New Sandbox form either.
     click(&mut rt, "codex-pail");
     rt.update(new_sandbox);
     rt.update(ask_remove);
-    assert!(rt.state.removal.is_none());
+    assert!(rt.state.removal().is_none());
     assert_eq!(CALLS.load(Ordering::SeqCst), 0);
 }
 
@@ -470,5 +470,43 @@ fn a_rex_failure_says_so_on_its_sandbox() {
     click(&mut rt, "detail-open");
     assert!(opened_paths(&mut rt).is_empty());
     assert_eq!(text_of(&rt, "detail-open-error").as_deref(), Some("Rex didn't open the session: error: no Rex server is running"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_menu_bar_cant_open_or_stop_a_sandbox_behind_a_dialog() {
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    fn stop(_: &Path, _: &str) -> Result<(), String> {
+        CALLS.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+    let mut rt = launch_with((900.0, 600.0), Backend { stop, ..offline() });
+    wait_until(&mut rt, loaded);
+    let dir = scripts_dir(&mut rt, "menu-behind-dialog");
+    type Opener = (&'static str, &'static str, fn(&mut State, &mut Tx));
+    // Running behind New Sandbox and Settings; stopped behind Remove, where ⌘O would start it.
+    let dialogs: [Opener; 3] = [("New Sandbox", LONG_NAME, new_sandbox), ("Settings", LONG_NAME, open_settings), ("Remove", "codex-pail", ask_remove)];
+    for (dialog, name, open) in dialogs {
+        click(&mut rt, name);
+        rt.update(open);
+        settle(&mut rt);
+        assert!(rt.state.modal.is_open(), "{dialog} opened");
+        rt.update(open_session);
+        rt.update(stop_sandbox);
+        settle(&mut rt);
+        assert!(rt.state.stopping.is_empty(), "not stopping behind {dialog}");
+        rt.update(|s, _| s.modal.close());
+        settle(&mut rt);
+    }
+    assert!(opened_paths(&mut rt).is_empty(), "nothing opened behind a dialog");
+    assert_eq!(CALLS.load(Ordering::SeqCst), 0, "nothing stopped behind a dialog");
+
+    // With the dialogs closed, the same commands work.
+    click(&mut rt, LONG_NAME);
+    rt.update(open_session);
+    assert_eq!(opened_paths(&mut rt).len(), 1);
+    rt.update(stop_sandbox);
+    wait_until(&mut rt, |s| s.stopping.is_empty());
+    assert_eq!(CALLS.load(Ordering::SeqCst), 1);
     let _ = std::fs::remove_dir_all(&dir);
 }

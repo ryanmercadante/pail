@@ -176,7 +176,7 @@ fn status_of(s: &State, name: &str) -> Option<String> {
 /// Clicks New Sandbox: the form opens on its own, with no folder picker yet.
 fn open_new_sandbox(rt: &mut Runtime<State>) {
     click(rt, "new-sandbox-button");
-    assert!(rt.state.draft.is_open(), "the form opens straight away");
+    assert!(rt.state.draft().is_some(), "the form opens straight away");
     assert!(rt.file_dialog().is_none(), "no folder picker until Choose…");
 }
 
@@ -238,7 +238,7 @@ fn samples_with_running(running: &[&str]) -> Vec<Sandbox> {
 fn ask_to_remove(rt: &mut Runtime<State>, name: &str) {
     click(rt, name);
     click(rt, "detail-remove");
-    assert_eq!(rt.state.removal.as_ref().map(|r| r.name.as_str()), Some(name));
+    assert_eq!(rt.state.removal().map(|r| r.name.as_str()), Some(name));
     assert_eq!(text_of(rt, "remove-title").as_deref(), Some(name));
 }
 

@@ -84,13 +84,13 @@ fn a_key_left_unsaved_goes_with_esc_or_closing_settings() {
     rt.paste("sk-half-typed");
     press(&mut rt, Key::Escape);
     assert!(rt.state.key_entry.is_none(), "Esc in the field cancels the key");
-    assert!(rt.state.settings_open, "and leaves Settings open");
+    assert!(rt.state.settings_open(), "and leaves Settings open");
 
     click(&mut rt, "account-use-key");
     rt.paste("sk-half-typed");
     settle(&mut rt);
     click(&mut rt, "settings-close");
-    assert!(!rt.state.settings_open);
+    assert!(!rt.state.settings_open());
     assert!(rt.state.key_entry.is_none(), "closing Settings forgets it");
     click(&mut rt, "settings-button");
     assert_eq!(rt.state.settings_page, Page::Accounts, "Settings opens on the page it was left on");

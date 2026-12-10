@@ -13,10 +13,9 @@ use crate::cli::shell::quoted;
 pub const AGENT: &str = "codex";
 const AGENT_LABEL: &str = "Codex";
 
-/// The form's contents.
+/// The form's contents. The app keeps one while the form is up.
 #[derive(Default)]
 pub struct Draft {
-    open: bool,
     pub name: TextEdit,
     pub folder: Option<PathBuf>,
     /// The name last suggested for a folder, so picking another can tell whether it was edited.
@@ -28,15 +27,6 @@ pub struct Draft {
 }
 
 impl Draft {
-    pub fn is_open(&self) -> bool {
-        self.open
-    }
-
-    /// Opens an empty form.
-    pub fn open(&mut self) {
-        *self = Draft { open: true, ..Draft::default() };
-    }
-
     /// Sets the folder. The name follows it while it's empty or still the last suggestion, so a
     /// name typed first is kept.
     pub fn choose(&mut self, folder: PathBuf) {
@@ -48,15 +38,10 @@ impl Draft {
         self.folder = Some(folder);
     }
 
-    /// Closes the form, dropping what was in it, unless `sbx create` is running.
-    pub fn close(&mut self) {
-        if !self.creating { *self = Draft::default() }
-    }
-
     /// The name and folder to create, when the form is complete, valid and not already creating.
     pub fn to_create(&self, taken: &[Sandbox]) -> Option<(String, PathBuf)> {
         let name = self.name.text.trim();
-        let ready = self.open && !self.creating && name_problem(name, taken).is_none();
+        let ready = !self.creating && name_problem(name, taken).is_none();
         self.folder.clone().filter(|_| ready).map(|folder| (name.to_owned(), folder))
     }
 }
@@ -108,21 +93,21 @@ pub fn command(name: &str, folder: &Path) -> String {
 /// What the form does, in the app's state.
 pub struct Actions<S> {
     /// Reaches the draft.
-    pub access: fn(&mut S) -> &mut Draft,
+    pub access: fn(&mut S) -> Option<&mut Draft>,
+    /// Closes the form, except while `sbx create` runs.
+    pub cancel: fn(&mut S),
     /// Picks a folder.
     pub choose: fn(&mut S, &mut Tx),
     /// Runs `sbx create`.
     pub create: fn(&mut S, &mut Tx),
 }
 
-/// The form as a modal dialog on `layer`, while the draft is open. Cancel, Esc and a click
-/// outside close it, except while `sbx create` runs. `signed_out` says no OpenAI account is set
-/// up, so Codex would start signed out.
+/// The form as a modal dialog on `layer`. Cancel, Esc and a click outside close it, except while
+/// `sbx create` runs. `signed_out` says no OpenAI account is set up, so Codex would start signed
+/// out.
 pub fn dialog<S: 'static>(draft: &Draft, taken: &[Sandbox], signed_out: bool, k: &Kit, layer: &mut Vec<El>, actions: Actions<S>) {
-    if !draft.is_open() { return }
-    let Actions { access, choose, create } = actions;
+    let Actions { access, cancel, choose, create } = actions;
     let creating = draft.creating;
-    let cancel = move |s: &mut S| access(s).close();
     let name = draft.name.text.trim();
     // An empty name isn't an error yet: it's where the form starts.
     let problem = if name.is_empty() { None } else { name_problem(name, taken) };
@@ -140,13 +125,13 @@ pub fn dialog<S: 'static>(draft: &Draft, taken: &[Sandbox], signed_out: bool, k:
     let name_field = Field::new().label("Name").error_opt(problem.clone())
         .control(TextInput::new(&draft.name).label("Name").placeholder("my-sandbox").width(None).invalid(problem.is_some())
             .read_only(creating)
-            .on_edit(move |s: &mut S| &mut access(s).name)
+            .on_edit(move |s: &mut S| &mut access(s).expect("the dialog shows a draft").name)
             // Return creates, as the default button would.
             .on_submit(create)
             // The field would otherwise keep Esc to itself.
             .on_key(move |s: &mut S, ev: &KeyEvent, _: &mut Tx| {
                 let esc = ev.key == Key::Escape && ev.mods == Mods::default();
-                if esc { access(s).close() }
+                if esc { cancel(s) }
                 esc
             })
             .build(k).key("new-name"))
@@ -244,13 +229,11 @@ mod tests {
 
     #[test]
     fn picking_a_folder_suggests_a_name_unless_one_was_typed() {
-        let mut draft = Draft::default();
-        draft.open();
-        draft.name = TextEdit::new("typed-first");
+        let mut draft = Draft { name: TextEdit::new("typed-first"), ..Draft::default() };
         draft.choose("/code/zero".into());
         assert_eq!(draft.name.text, "typed-first", "a name typed before the folder is kept");
 
-        draft.open();
+        let mut draft = Draft::default();
         draft.choose("/code/one".into());
         assert_eq!(draft.name.text, "codex-one", "an empty name takes the suggestion");
         draft.choose("/code/two".into());
@@ -258,18 +241,12 @@ mod tests {
         draft.name = TextEdit::new("mine");
         draft.choose("/code/three".into());
         assert_eq!((draft.name.text.as_str(), draft.folder.as_deref()), ("mine", Some(Path::new("/code/three"))));
-        draft.close();
-        assert!(!draft.is_open());
-        draft.open();
-        assert_eq!((draft.name.text.as_str(), draft.folder.as_deref()), ("", None), "a fresh form starts empty");
     }
 
     #[test]
     fn creates_only_a_complete_valid_form_once() {
         let taken = [Sandbox { name: "codex-pail".into(), ..Sandbox::default() }];
-        let mut draft = Draft::default();
-        draft.open();
-        draft.name = TextEdit::new("my-box");
+        let mut draft = Draft { name: TextEdit::new("my-box"), ..Draft::default() };
         assert_eq!(draft.to_create(&taken), None, "no folder yet");
         draft.choose("/code/pail".into());
         assert_eq!(draft.to_create(&taken), Some(("my-box".into(), "/code/pail".into())));
@@ -280,7 +257,5 @@ mod tests {
 
         draft.creating = true;
         assert_eq!(draft.to_create(&taken), None, "already creating");
-        draft.close();
-        assert!(draft.is_open(), "can't close while creating");
     }
 }

@@ -14,7 +14,7 @@ fn new_sandbox_opens_an_empty_form_with_the_name_focused() {
 
     rt.paste("my-box");
     settle(&mut rt);
-    assert_eq!(rt.state.draft.name.text, "my-box", "typing goes straight to the name");
+    assert_eq!(rt.state.draft().unwrap().name.text, "my-box", "typing goes straight to the name");
     assert_shows(&rt, &samples()[0]);
 }
 
@@ -25,8 +25,8 @@ fn cancelling_the_folder_picker_leaves_the_form_as_it_was() {
     rt.paste("my-box");
     settle(&mut rt);
     choose_in(&mut rt, None);
-    assert!(rt.state.draft.is_open());
-    assert_eq!(rt.state.draft.name.text, "my-box");
+    assert!(rt.state.draft().is_some());
+    assert_eq!(rt.state.draft().unwrap().name.text, "my-box");
     assert_eq!(text_of(&rt, "new-folder/value").as_deref(), Some("No folder chosen"));
     assert!(rt.file_dialog().is_none());
 }
@@ -37,7 +37,7 @@ fn a_folder_with_spaces_fills_in_the_form() {
     open_new_sandbox(&mut rt);
     choose_in(&mut rt, Some("/Users/dev/code/My Website"));
     assert_eq!(text_of(&rt, "new-folder/value").as_deref(), Some("/Users/dev/code/My Website"), "the full path");
-    assert_eq!(rt.state.draft.name.text, "codex-my-website", "an empty name takes the suggestion");
+    assert_eq!(rt.state.draft().unwrap().name.text, "codex-my-website", "an empty name takes the suggestion");
     assert_eq!(text_of(&rt, "new-command/value").as_deref(), Some("sbx create --name codex-my-website codex '/Users/dev/code/My Website'"));
     assert_shows(&rt, &samples()[0]);
 }
@@ -49,7 +49,7 @@ fn a_name_typed_first_is_kept_when_a_folder_is_chosen() {
     rt.paste("my-box");
     settle(&mut rt);
     choose_in(&mut rt, Some("/Users/dev/code/site"));
-    assert_eq!(rt.state.draft.name.text, "my-box");
+    assert_eq!(rt.state.draft().unwrap().name.text, "my-box");
     assert_eq!(text_of(&rt, "new-command/value").as_deref(), Some("sbx create --name my-box codex /Users/dev/code/site"));
 }
 
@@ -58,7 +58,7 @@ fn the_name_is_checked() {
     let mut rt = runtime((900.0, 600.0));
     open_new_sandbox(&mut rt);
     choose_in(&mut rt, Some("/Users/dev/code/site"));
-    rt.update(|s, _| s.draft.name = rune::TextEdit::new("codex-pail"));
+    rt.update(|s, _| s.draft_mut().unwrap().name = rune::TextEdit::new("codex-pail"));
     settle(&mut rt);
     assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("A sandbox named codex-pail already exists.")));
     assert_eq!(text_of(&rt, "new-command/value").as_deref(), Some("sbx create --name codex-pail codex /Users/dev/code/site"));
@@ -75,7 +75,7 @@ fn choose_picks_another_folder_starting_beside_the_first() {
     rt.resolve_file_dialog(Some("/Users/dev/code/two".into())).unwrap();
     settle(&mut rt);
     assert_eq!(text_of(&rt, "new-folder/value").as_deref(), Some("/Users/dev/code/two"));
-    assert_eq!(rt.state.draft.name.text, "codex-two", "an untouched suggestion follows the folder");
+    assert_eq!(rt.state.draft().unwrap().name.text, "codex-two", "an untouched suggestion follows the folder");
 }
 
 #[test]
@@ -83,20 +83,20 @@ fn cancel_esc_or_a_click_outside_closes_the_form_and_runs_nothing() {
     let mut rt = runtime((900.0, 600.0));
     open_new_sandbox(&mut rt);
     click(&mut rt, "new-cancel");
-    assert!(!rt.state.draft.is_open());
+    assert!(!rt.state.draft().is_some());
     assert_shows(&rt, &samples()[0]);
 
     open_new_sandbox(&mut rt);
     choose_in(&mut rt, Some("/Users/dev/code/site"));
     click(&mut rt, "new-name");
     press(&mut rt, Key::Escape);
-    assert!(!rt.state.draft.is_open(), "Esc closes it, even from the name field");
+    assert!(!rt.state.draft().is_some(), "Esc closes it, even from the name field");
     assert_shows(&rt, &samples()[0]);
 
     open_new_sandbox(&mut rt);
-    assert_eq!(rt.state.draft.name.text, "", "a reopened form starts empty");
+    assert_eq!(rt.state.draft().unwrap().name.text, "", "a reopened form starts empty");
     click(&mut rt, &samples()[2].name);
-    assert!(!rt.state.draft.is_open(), "a click outside the dialog closes it");
+    assert!(!rt.state.draft().is_some(), "a click outside the dialog closes it");
     assert_shows(&rt, &samples()[0]);
     assert_eq!(rt.state.inventory.sandboxes().len(), samples().len(), "nothing was created");
 }
@@ -116,7 +116,7 @@ fn create_runs_sbx_and_selects_the_new_sandbox() {
     open_new_sandbox(&mut rt);
     choose_in(&mut rt, Some("/Users/dev/code/My Website"));
     click(&mut rt, "new-create");
-    wait_until(&mut rt, |s| !s.draft.is_open());
+    wait_until(&mut rt, |s| !s.draft().is_some());
 
     let folder = Path::new("/Users/dev/code/My Website");
     assert_eq!(*MADE.lock().unwrap(), [("codex-my-website".to_owned(), "codex".to_owned(), folder.to_path_buf())]);
@@ -148,18 +148,18 @@ fn a_double_click_or_return_while_creating_creates_once() {
     click(&mut rt, "new-create");
     rt.update(create_from_menu_or_return);
     settle(&mut rt);
-    assert!(rt.state.draft.creating);
+    assert!(rt.state.draft().is_some_and(|d| d.creating));
     rt.update(new_sandbox);
     settle(&mut rt);
-    assert!(rt.state.draft.creating && rt.state.draft.name.text == "my-box", "⌘N doesn't replace the form while it creates");
+    assert!(rt.state.draft().is_some_and(|d| d.creating) && rt.state.draft().unwrap().name.text == "my-box", "⌘N doesn't replace the form while it creates");
 
     press(&mut rt, Key::Escape);
     click(&mut rt, "new-cancel");
     click(&mut rt, &samples()[2].name);
-    assert!(rt.state.draft.is_open(), "it can't be closed while sbx create runs");
+    assert!(rt.state.draft().is_some(), "it can't be closed while sbx create runs");
 
     drop(go);
-    wait_until(&mut rt, |s| !s.draft.is_open());
+    wait_until(&mut rt, |s| !s.draft().is_some());
     assert_eq!(CALLS.load(Ordering::SeqCst), 1, "created once");
     assert_eq!(rt.state.selected.as_deref(), Some("my-box"));
 }
@@ -185,11 +185,11 @@ fn a_name_collision_keeps_the_form_for_another_try() {
     open_new_sandbox(&mut rt);
     choose_in(&mut rt, Some("/Users/dev/code/site"));
     click(&mut rt, "new-create");
-    wait_until(&mut rt, |s| !s.draft.creating && s.inventory.sandboxes().iter().any(|r| r.name == "codex-site"));
+    wait_until(&mut rt, |s| !s.draft().is_some_and(|d| d.creating) && s.inventory.sandboxes().iter().any(|r| r.name == "codex-site"));
 
-    assert!(rt.state.draft.is_open(), "the form stays up");
-    assert_eq!(rt.state.draft.name.text, "codex-site");
-    assert_eq!(rt.state.draft.folder.as_deref(), Some(Path::new("/Users/dev/code/site")));
+    assert!(rt.state.draft().is_some(), "the form stays up");
+    assert_eq!(rt.state.draft().unwrap().name.text, "codex-site");
+    assert_eq!(rt.state.draft().unwrap().folder.as_deref(), Some(Path::new("/Users/dev/code/site")));
     let shown = |rt: &Runtime<State>, t: &str| rt.elements().iter().any(|e| e.text.as_deref().is_some_and(|x| x.contains(t)));
     assert!(shown(&rt, "Couldn't create the sandbox") && shown(&rt, "already exists; connect to the existing sandbox"), "sbx's error is shown");
     assert!(shown(&rt, "A sandbox named codex-site already exists."), "the refreshed list marks the name taken");
@@ -197,10 +197,10 @@ fn a_name_collision_keeps_the_form_for_another_try() {
 
     click(&mut rt, "new-create");
     assert_eq!(TRIED.lock().unwrap().len(), 1, "Create waits for a name that's free");
-    rt.update(|s, _| s.draft.name = rune::TextEdit::new("my-site"));
+    rt.update(|s, _| s.draft_mut().unwrap().name = rune::TextEdit::new("my-site"));
     settle(&mut rt);
     click(&mut rt, "new-create");
-    wait_until(&mut rt, |s| !s.draft.is_open());
+    wait_until(&mut rt, |s| !s.draft().is_some());
     assert_eq!(*TRIED.lock().unwrap(), ["codex-site", "my-site"]);
     assert_eq!(rt.state.selected.as_deref(), Some("my-site"));
 }
@@ -220,12 +220,12 @@ fn create_waits_for_a_name_and_a_folder() {
     settle(&mut rt);
     click(&mut rt, "new-create");
     press(&mut rt, Key::Enter);
-    rt.update(|s, _| s.draft.name = rune::TextEdit::new("bad name"));
-    rt.update(|s, _| s.draft.choose("/Users/dev/code/site".into()));
+    rt.update(|s, _| s.draft_mut().unwrap().name = rune::TextEdit::new("bad name"));
+    rt.update(|s, _| s.draft_mut().unwrap().choose("/Users/dev/code/site".into()));
     settle(&mut rt);
     click(&mut rt, "new-create");
     assert_eq!(CALLS.load(Ordering::SeqCst), 0);
-    assert!(rt.state.draft.is_open() && !rt.state.draft.creating);
+    assert!(rt.state.draft().is_some() && !rt.state.draft().is_some_and(|d| d.creating));
 }
 
 #[test]
@@ -235,7 +235,7 @@ fn new_sandbox_waits_for_the_cli() {
     assert!(rt.find("new-sandbox-button").is_none());
     rt.update(new_sandbox);
     settle(&mut rt);
-    assert!(!rt.state.draft.is_open(), "⌘N does nothing without the CLI");
+    assert!(!rt.state.draft().is_some(), "⌘N does nothing without the CLI");
 }
 
 #[test]

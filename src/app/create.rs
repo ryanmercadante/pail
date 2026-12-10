@@ -5,8 +5,8 @@ use super::*;
 /// New Sandbox: opens the form, with the name field focused. Not again while it's open: ⌘N comes
 /// from the menu bar, past the dialog, and a new form would lose track of a create under way.
 pub(super) fn new_sandbox(s: &mut State, tx: &mut Tx) {
-    if !matches!(s.cli, Cli::Ready { .. }) || s.settings_open || s.draft.is_open() || s.removal.is_some() { return }
-    s.draft.open();
+    if !matches!(s.cli, Cli::Ready { .. }) || s.modal.is_open() { return }
+    s.modal = Modal::NewSandbox(Draft::default());
     tx.focus("new-name", false);
 }
 
@@ -15,17 +15,20 @@ pub(super) fn new_sandbox(s: &mut State, tx: &mut Tx) {
 /// creates once.
 pub(super) fn create(s: &mut State, _: &mut Tx) {
     let Cli::Ready { path, .. } = &s.cli else { return };
-    let Some((name, folder)) = s.draft.to_create(rows(s)) else { return };
+    let Some((name, folder)) = s.draft().and_then(|draft| draft.to_create(rows(s))) else { return };
     let (create, path) = (s.backend.create, path.clone());
-    s.draft.creating = true;
-    s.draft.error = None;
+    if let Some(draft) = s.draft_mut() {
+        draft.creating = true;
+        draft.error = None;
+    }
     let work = move || {
         let made = create(&path, &name, AGENT, &folder);
         (name, made)
     };
-    if let Err(message) = in_background(s, "sbx create", work, created) {
-        s.draft.creating = false;
-        s.draft.error = Some(message);
+    if let Err(message) = in_background(s, "sbx create", work, created)
+        && let Some(draft) = s.draft_mut() {
+        draft.creating = false;
+        draft.error = Some(message);
     }
 }
 
@@ -39,8 +42,10 @@ pub(super) fn created(s: &mut State, (name, made): Created, tx: &mut Tx) {
     match made {
         Ok(()) => s.created = Some(name),
         Err(message) => {
-            s.draft.creating = false;
-            s.draft.error = Some(message);
+            if let Some(draft) = s.draft_mut() {
+                draft.creating = false;
+                draft.error = Some(message);
+            }
             tx.focus("new-name", false);
         }
     }
@@ -51,8 +56,8 @@ pub(super) fn created(s: &mut State, (name, made): Created, tx: &mut Tx) {
 /// its name to scroll to.
 pub(super) fn finish_create(s: &mut State) -> Option<String> {
     let name = s.created.take()?;
-    s.draft.creating = false;
-    s.draft.close();
+    // Closed outright: the form is still waiting on this create.
+    if s.draft().is_some() { s.modal = Modal::None }
     s.selected = Some(name.clone());
     Some(name)
 }
@@ -62,12 +67,17 @@ pub(super) fn finish_create(s: &mut State) -> Option<String> {
 pub(super) fn choose_folder(s: &mut State, tx: &mut Tx) {
     let options = FileDialogOptions {
         title: "Choose a Folder for the New Sandbox".into(),
-        directory: s.draft.folder.as_deref().and_then(Path::parent).map(Path::to_path_buf),
+        directory: s.draft().and_then(|draft| draft.folder.as_deref()).and_then(Path::parent).map(Path::to_path_buf),
         ..FileDialogOptions::new()
     };
     tx.open_folder(options, |s: &mut State, answer, _| match answer {
-        Ok(Some(folder)) => s.draft.choose(folder),
+        Ok(Some(folder)) => if let Some(draft) = s.draft_mut() { draft.choose(folder) },
         Ok(None) => {}
         Err(e) => eprintln!("pail: the folder picker failed: {}", e.0),
     });
+}
+
+/// Cancel, Esc or a click outside the form, except while `sbx create` runs.
+pub(super) fn cancel_new_sandbox(s: &mut State) {
+    if s.draft().is_some() { s.modal.close() }
 }

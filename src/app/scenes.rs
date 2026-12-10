@@ -10,55 +10,55 @@ pub(super) const SCENES: &[Scene] = &[
     ("no-selection", |s| { sample_scene(s, None); s.selected = None }),
     ("no-workspace", |s| sample_scene(s, Some("shell-scratch"))),
     ("two-workspaces", |s| sample_scene(s, Some("claude-api-server"))),
-    ("new-sandbox", |s| { sample_scene(s, None); s.draft.open() }),
-    ("new-sandbox-filled", |s| { sample_scene(s, None); s.draft.open(); s.draft.choose("/Users/dev/code/My Website".into()) }),
-    ("new-sandbox-taken", |s| { sample_scene(s, None); s.draft.open(); s.draft.choose("/Users/dev/code/pail".into()) }),
-    ("new-sandbox-creating", |s| { sample_scene(s, None); s.draft.open(); s.draft.choose("/Users/dev/code/My Website".into()); s.draft.creating = true }),
+    ("new-sandbox", |s| { sample_scene(s, None); new_form(s); }),
+    ("new-sandbox-filled", |s| { sample_scene(s, None); new_form(s).choose("/Users/dev/code/My Website".into()) }),
+    ("new-sandbox-taken", |s| { sample_scene(s, None); new_form(s).choose("/Users/dev/code/pail".into()) }),
+    ("new-sandbox-creating", |s| { sample_scene(s, None); let draft = new_form(s); draft.choose("/Users/dev/code/My Website".into()); draft.creating = true }),
     ("new-sandbox-failed", |s| {
         sample_scene(s, None);
-        s.draft.open();
-        s.draft.choose("/Users/dev/code/My Website".into());
-        s.draft.error = Some("error: sandbox 'codex-my-website' already exists; connect to the existing sandbox\n  try: sbx run --name codex-my-website".into());
+        let draft = new_form(s);
+        draft.choose("/Users/dev/code/My Website".into());
+        draft.error = Some("error: sandbox 'codex-my-website' already exists; connect to the existing sandbox\n  try: sbx run --name codex-my-website".into());
     }),
     ("settings", |s| {
         sample_scene(s, None);
         s.rex = Some(Rex { app: "/Applications/Rex.app".into(), cli: "/Applications/Rex.app/rex".into() });
         s.open_in = OpenIn::Rex;
-        s.settings_open = true;
+        s.modal = Modal::Settings;
         s.openai = Account::Missing;
     }),
     ("settings-key", |s| {
         sample_scene(s, None);
-        s.settings_open = true;
+        s.modal = Modal::Settings;
         s.settings_page = Page::Accounts;
         s.openai = Account::Missing;
         s.key_entry = Some(TextEdit::new("sk-proj-not-a-real-key"));
     }),
     ("settings-appearance", |s| {
         sample_scene(s, None);
-        s.settings_open = true;
+        s.modal = Modal::Settings;
         s.settings_page = Page::Appearance;
     }),
     ("settings-appearance-dark", |s| {
         sample_scene(s, None);
-        s.settings_open = true;
+        s.modal = Modal::Settings;
         s.settings_page = Page::Appearance;
         s.scheme = Scheme::Dark;
     }),
     ("settings-shortcuts", |s| {
         sample_scene(s, None);
-        s.settings_open = true;
+        s.modal = Modal::Settings;
         s.settings_page = Page::Shortcuts;
     }),
     ("settings-accounts", |s| {
         sample_scene(s, None);
-        s.settings_open = true;
+        s.modal = Modal::Settings;
         s.settings_page = Page::Accounts;
         s.openai = Account::Missing;
     }),
     ("settings-signed-in", |s| {
         sample_scene(s, None);
-        s.settings_open = true;
+        s.modal = Modal::Settings;
         s.settings_page = Page::Accounts;
         s.openai = Account::Stored("oauth".into());
     }),
@@ -66,22 +66,22 @@ pub(super) const SCENES: &[Scene] = &[
     ("stop-failed", |s| { sample_scene(s, None); s.stop_failed = Some((sandbox::samples()[0].name.clone(), "error: sandboxd is not running\n  try: sbx daemon start".into())); }),
     ("remove", |s| {
         sample_scene(s, Some("codex-pail"));
-        s.removal = Some(remove::Removal::new(&sandbox::samples()[1]));
+        s.modal = Modal::Remove(remove::Removal::new(&sandbox::samples()[1]));
     }),
     ("remove-typed", |s| {
         sample_scene(s, Some("codex-pail"));
         let mut removal = remove::Removal::new(&sandbox::samples()[1]);
         removal.typed = TextEdit::new("codex-pail");
-        s.removal = Some(removal);
+        s.modal = Modal::Remove(removal);
     }),
     ("remove-failed", |s| {
         sample_scene(s, Some("codex-pail"));
         let mut removal = remove::Removal::new(&sandbox::samples()[1]);
         removal.typed = TextEdit::new("codex-pail");
         removal.error = Some("error: sandboxd is not running\n  try: sbx daemon start".into());
-        s.removal = Some(removal);
+        s.modal = Modal::Remove(removal);
     }),
-    ("new-sandbox-signed-out", |s| { sample_scene(s, None); s.openai = Account::Missing; s.draft.open(); s.draft.choose("/Users/dev/code/site".into()) }),
+    ("new-sandbox-signed-out", |s| { sample_scene(s, None); s.openai = Account::Missing; new_form(s).choose("/Users/dev/code/site".into()) }),
     ("cli-missing", |s| s.cli = Cli::Missing),
     ("cli-failed", |s| s.cli = Cli::Failed { message: "error: sandboxd is not running\nRun `sbx daemon start` and try again.".into() }),
     ("list-loading", |s| s.cli = sample_ready()),
@@ -101,4 +101,10 @@ pub(super) fn sample_scene(s: &mut State, selected: Option<&str>) {
     s.cli = sample_ready();
     listed(s, (s.listings.current(), Ok(sandbox::samples())));
     if let Some(name) = selected { s.selected = Some(name.into()) }
+}
+
+/// Opens an empty New Sandbox form and returns it.
+fn new_form(s: &mut State) -> &mut Draft {
+    s.modal = Modal::NewSandbox(Draft::default());
+    s.draft_mut().expect("just opened")
 }

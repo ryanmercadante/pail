@@ -18,7 +18,9 @@ pub struct Sandbox {
     pub workspaces: Vec<String>,
 }
 
-/// Go's JSON encoder writes an empty list as `null`.
+/// sbx is written in Go, whose JSON encoder writes a nil list as `null` rather than `[]`.
+/// `#[serde(default)]` only covers a missing field, so a `null` would fail the whole listing;
+/// this reads it as empty instead.
 fn null_as_empty<'de, D: Deserializer<'de>, T: Default + Deserialize<'de>>(d: D) -> Result<T, D::Error> {
     Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
 }

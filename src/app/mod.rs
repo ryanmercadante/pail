@@ -109,8 +109,6 @@ struct State {
     /// The Rex session each sandbox's agent was opened in since launch, by sandbox name. Stop closes
     /// only these: a session Pail didn't open, though it has the sandbox's name, isn't Pail's.
     rex_sessions: BTreeMap<String, String>,
-    /// Remove's confirmation, while it's up.
-    removal: Option<remove::Removal>,
     /// A sandbox `sbx create` just made. The form stays up until a listing started after the create
     /// answers, then it's selected.
     created: Option<String>,
@@ -122,8 +120,8 @@ struct State {
     open_in: OpenIn,
     /// Rex, when it's installed.
     rex: Option<Rex>,
-    /// The Settings dialog is showing.
-    settings_open: bool,
+    /// The dialog over the window, if any.
+    modal: Modal,
     /// The page Settings shows, kept while Pail runs.
     settings_page: Page,
     /// Light, dark or as macOS is.
@@ -136,11 +134,58 @@ struct State {
     /// Saving or removing the account is under way.
     account_busy: bool,
     account_error: Option<String>,
-    /// The New Sandbox form, shown as a dialog while open.
-    draft: Draft,
     backend: Backend,
     /// Brings background answers back to the UI thread.
     handle: AppHandle<State>,
+}
+
+/// The dialog over the window. There's only ever one, so one can't open over another, and each
+/// keeps what it's showing until it closes.
+enum Modal {
+    None,
+    NewSandbox(Draft),
+    Settings,
+    Remove(remove::Removal),
+}
+
+impl Modal {
+    fn is_open(&self) -> bool {
+        !matches!(self, Modal::None)
+    }
+
+    /// Closes the dialog, except while it waits on sbx: a create or a removal under way.
+    fn close(&mut self) {
+        let waiting = match self {
+            Modal::NewSandbox(draft) => draft.creating,
+            Modal::Remove(removal) => removal.removing,
+            Modal::Settings | Modal::None => false,
+        };
+        if !waiting { *self = Modal::None }
+    }
+}
+
+impl State {
+    /// The New Sandbox form, while it's up.
+    fn draft(&self) -> Option<&Draft> {
+        match &self.modal { Modal::NewSandbox(draft) => Some(draft), _ => None }
+    }
+
+    fn draft_mut(&mut self) -> Option<&mut Draft> {
+        match &mut self.modal { Modal::NewSandbox(draft) => Some(draft), _ => None }
+    }
+
+    /// Remove's confirmation, while it's up.
+    fn removal(&self) -> Option<&remove::Removal> {
+        match &self.modal { Modal::Remove(removal) => Some(removal), _ => None }
+    }
+
+    fn removal_mut(&mut self) -> Option<&mut remove::Removal> {
+        match &mut self.modal { Modal::Remove(removal) => Some(removal), _ => None }
+    }
+
+    fn settings_open(&self) -> bool {
+        matches!(self.modal, Modal::Settings)
+    }
 }
 
 /// The sandboxes to list: none until `sbx ls` answers.
@@ -214,12 +259,11 @@ fn app_with(backend: Backend) -> rune::App<State> {
             stop_failed: None,
             rex_sessions: BTreeMap::new(),
             created: None,
-            removal: None,
             scripts: session::scripts_dir(),
             open_in: OpenIn::saved(&prefs, rex.is_some()),
             prefs,
             rex,
-            settings_open: false,
+            modal: Modal::None,
             settings_page: Page::default(),
             scheme,
             openai: Account::Checking,
@@ -227,7 +271,6 @@ fn app_with(backend: Backend) -> rune::App<State> {
             key_entry: None,
             account_busy: false,
             account_error: None,
-            draft: Draft::default(),
             backend,
             handle,
         }

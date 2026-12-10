@@ -26,11 +26,11 @@ fn settings_picks_the_app_open_uses_and_keeps_it() {
     let mut rt = runtime((900.0, 600.0));
     assert_eq!(text_of(&rt, "detail-open/label").as_deref(), Some("Open in Terminal"), "Terminal without Rex");
     click(&mut rt, "settings-button");
-    assert!(rt.state.settings_open);
+    assert!(rt.state.settings_open());
     assert_eq!(text_of(&rt, "settings-crumb").as_deref(), Some("General"));
     assert!(rt.find("settings-open-in").is_none() && rt.find("settings-open-in-only").is_some(), "a menu only when Rex is installed");
     click(&mut rt, "settings-close");
-    assert!(!rt.state.settings_open);
+    assert!(!rt.state.settings_open());
 
     rt.update(|s, _| s.rex = Some(Rex { app: "/Applications/Rex.app".into(), cli: "/Applications/Rex.app/rex".into() }));
     rt.update(open_settings);
@@ -40,7 +40,7 @@ fn settings_picks_the_app_open_uses_and_keeps_it() {
     assert_eq!(rt.state.prefs.get::<OpenIn>("open_sessions_in"), Some(OpenIn::Rex), "saved");
     assert!(rt.find("settings-rex-note").is_some(), "says how Rex can switch to the session");
     press(&mut rt, Key::Escape);
-    assert!(!rt.state.settings_open, "Esc closes it");
+    assert!(!rt.state.settings_open(), "Esc closes it");
     assert_eq!(text_of(&rt, "detail-open/label").as_deref(), Some("Open in Rex"));
 
     // Rex uninstalled since: Open falls back to Terminal and keeps the choice for its return.
@@ -55,11 +55,11 @@ fn settings_and_new_sandbox_dont_open_over_each_other() {
     let mut rt = runtime((900.0, 600.0));
     open_new_sandbox(&mut rt);
     rt.update(open_settings);
-    assert!(!rt.state.settings_open);
+    assert!(!rt.state.settings_open());
     click(&mut rt, "new-cancel");
     rt.update(open_settings);
     rt.update(new_sandbox);
-    assert!(rt.state.settings_open && !rt.state.draft.is_open());
+    assert!(rt.state.settings_open() && !rt.state.draft().is_some());
 }
 
 #[test]
@@ -97,4 +97,29 @@ fn a_saved_color_scheme_is_used_from_launch() {
     }
     let rt = launch_with((900.0, 600.0), Backend { prefs: dark_saved, ..offline() });
     assert_eq!(rt.state.scheme, Scheme::Dark);
+}
+
+#[test]
+fn only_one_dialog_is_ever_open() {
+    let mut rt = runtime((900.0, 600.0));
+    // Stopped, so Remove… can ask about it.
+    click(&mut rt, "codex-pail");
+    type Opener = (&'static str, fn(&mut State, &mut Tx));
+    let openers: [Opener; 3] = [("New Sandbox", new_sandbox), ("Settings", open_settings), ("Remove", ask_remove)];
+    let showing = |s: &State| (s.draft().is_some(), s.settings_open(), s.removal().is_some());
+    for (first, open) in openers {
+        rt.update(open);
+        settle(&mut rt);
+        let shown = showing(&rt.state);
+        assert_eq!([shown.0, shown.1, shown.2].into_iter().filter(|up| *up).count(), 1, "{first} opened, alone");
+        for (other, open_other) in openers {
+            rt.update(open_other);
+            settle(&mut rt);
+            assert_eq!(showing(&rt.state), shown, "{other} doesn't open over {first}, or replace it");
+        }
+        press(&mut rt, Key::Escape);
+        rt.update(|s, _| close_settings(s));
+        settle(&mut rt);
+        assert!(!rt.state.modal.is_open(), "{first} closed");
+    }
 }

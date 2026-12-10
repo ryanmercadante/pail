@@ -4,13 +4,13 @@ use super::*;
 
 /// Settings… (⌘,), and the button in the sidebar's footer. Not over the New Sandbox form.
 pub(super) fn open_settings(s: &mut State, _: &mut Tx) {
-    if s.draft.is_open() || s.removal.is_some() { return }
-    s.settings_open = true;
+    if s.modal.is_open() { return }
+    s.modal = Modal::Settings;
     start_account_check(s);
 }
 
 pub(super) fn close_settings(s: &mut State) {
-    s.settings_open = false;
+    if s.settings_open() { s.modal = Modal::None }
     s.key_entry = None;
     s.account_error = None;
 }

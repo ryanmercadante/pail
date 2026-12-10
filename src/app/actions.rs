@@ -13,8 +13,8 @@ pub(super) const OPEN_REFRESH: f64 = 3.0;
 pub(super) fn open_session(s: &mut State, tx: &mut Tx) {
     let Cli::Ready { path, .. } = &s.cli else { return };
     let Some(sandbox) = selected(s) else { return };
-    // Not while it stops, or while Remove asks about it: ⌘O comes from the menu bar, past dialogs.
-    if s.stopping.contains(&sandbox.name) || s.removal.is_some() { return }
+    // Not while it stops, or while a dialog is open: ⌘O comes from the menu bar, past dialogs.
+    if s.stopping.contains(&sandbox.name) || s.modal.is_open() { return }
     let job = session::Job::agent(path, sandbox);
     launch(s, job, tx);
 }
@@ -69,7 +69,8 @@ pub(super) fn opened(s: &mut State, (name, opened): Opened, tx: &mut Tx) {
 pub(super) fn stop_sandbox(s: &mut State, _: &mut Tx) {
     let Cli::Ready { path, .. } = &s.cli else { return };
     let Some(sandbox) = selected(s) else { return };
-    if sandbox.status != "running" || s.stopping.contains(&sandbox.name) { return }
+    // The menu bar reaches past dialogs, so Stop waits for them to close.
+    if sandbox.status != "running" || s.stopping.contains(&sandbox.name) || s.modal.is_open() { return }
     let (stop, path, name) = (s.backend.stop, path.clone(), sandbox.name.clone());
     let close = s.rex.as_ref().zip(s.rex_sessions.get(&name))
         .map(|(rex, session)| (s.backend.close_rex_session, rex.cli.clone(), session.clone()));
@@ -115,15 +116,16 @@ pub(super) fn stopped(s: &mut State, (name, stopped): Stopped, _: &mut Tx) {
 /// Remove…: asks to confirm removing the selected sandbox, when it's stopped. Not over another
 /// dialog.
 pub(super) fn ask_remove(s: &mut State, tx: &mut Tx) {
-    if !matches!(s.cli, Cli::Ready { .. }) || s.draft.is_open() || s.settings_open || s.removal.is_some() { return }
+    if !matches!(s.cli, Cli::Ready { .. }) || s.modal.is_open() { return }
     let Some(sandbox) = selected(s).filter(|sb| sb.status == "stopped") else { return };
-    s.removal = Some(remove::Removal::new(sandbox));
+    let removal = remove::Removal::new(sandbox);
+    s.modal = Modal::Remove(removal);
     tx.focus("remove-name", false);
 }
 
 /// Cancel, Esc or a click outside, except while `sbx rm` runs.
 pub(super) fn cancel_remove(s: &mut State) {
-    if s.removal.as_ref().is_some_and(|r| !r.removing) { s.removal = None }
+    if s.removal().is_some() { s.modal.close() }
 }
 
 /// Remove, once the sandbox's name is typed: runs `sbx rm` for it. Pressing again while it runs
@@ -131,12 +133,12 @@ pub(super) fn cancel_remove(s: &mut State) {
 pub(super) fn remove_sandbox(s: &mut State, _: &mut Tx) {
     let Cli::Ready { path, .. } = &s.cli else { return };
     let (remove, path) = (s.backend.remove, path.clone());
-    let Some(removal) = s.removal.as_mut().filter(|r| r.confirmed()) else { return };
+    let Some(removal) = s.removal_mut().filter(|r| r.confirmed()) else { return };
     removal.removing = true;
     removal.error = None;
     let name = removal.name.clone();
     if let Err(message) = in_background(s, "sbx rm", move || { let removed = remove(&path, &name); (name, removed) }, removed)
-        && let Some(removal) = s.removal.as_mut() {
+        && let Some(removal) = s.removal_mut() {
         removal.removing = false;
         removal.error = Some(message);
     }
@@ -147,12 +149,12 @@ pub(super) fn remove_sandbox(s: &mut State, _: &mut Tx) {
 pub(super) fn removed(s: &mut State, (name, removed): (String, Result<(), String>), _: &mut Tx) {
     match removed {
         Ok(()) => {
-            s.removal = None;
+            s.modal = Modal::None;
             s.rex_sessions.remove(&name);
             if let Inventory::Loaded(list) = &mut s.inventory { list.retain(|sb| sb.name != name) }
             if s.selected.as_deref() == Some(name.as_str()) { s.selected = None }
         }
-        Err(message) => if let Some(removal) = s.removal.as_mut() {
+        Err(message) => if let Some(removal) = s.removal_mut() {
             removal.removing = false;
             removal.error = Some(message);
         },

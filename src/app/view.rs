@@ -47,12 +47,17 @@ pub(super) fn step_selection(s: &mut State, by: isize, tx: &mut Tx) -> bool {
 /// While the list has focus it moves the selection itself; this covers the arrows before
 /// anything has focus, such as right after launch.
 pub(super) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if ev.mods != Mods::default() || s.settings_open || s.removal.is_some() { return false }
-    // Esc closes the form, also from its name field.
-    if s.draft.is_open() {
-        // Not while creating: `Draft::close` waits for `sbx create`.
-        if ev.key == Key::Escape { s.draft.close() }
-        return ev.key == Key::Escape;
+    if ev.mods != Mods::default() { return false }
+    match s.modal {
+        // Their own controls take keys.
+        Modal::Settings | Modal::Remove(_) => return false,
+        // Esc closes the form, also from its name field; not while creating, which
+        // `Modal::close` waits for.
+        Modal::NewSandbox(_) => {
+            if ev.key == Key::Escape { s.modal.close() }
+            return ev.key == Key::Escape;
+        }
+        Modal::None => {}
     }
 
     if tx.focused().is_some() { return false }
@@ -74,7 +79,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             .selected(s.selected.as_deref() == Some(name.as_str()))
             .on_select(move |s: &mut State, _: &mut Tx| {
                 s.selected = Some(select.clone());
-                s.draft.close();
+                cancel_new_sandbox(s);
             });
         list.child(row.build(&k).key(name))
     });
@@ -94,11 +99,14 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                         .child(text(format!("sbx {version}")).key("cli-version").font(k.ty.small).color(k.c.text_faint)))
                     .child(IconButton::new(&SETTINGS_ICON).variant(IconButtonVariant::Ghost).label("Settings").help("Settings (⌘,)")
                         .on_press_tx(open_settings).build(&k).key("settings-button")));
-            if let Some(removal) = &s.removal {
-                remove::dialog(removal, &k, &mut layer, remove::Actions { access: |s: &mut State| s.removal.as_mut(), cancel: cancel_remove, remove: remove_sandbox });
+            match &s.modal {
+                Modal::NewSandbox(draft) => new_sandbox::dialog(draft, rows(s), s.openai == Account::Missing, &k, &mut layer,
+                    new_sandbox::Actions { access: State::draft_mut, cancel: cancel_new_sandbox, choose: choose_folder, create }),
+                Modal::Remove(removal) => remove::dialog(removal, &k, &mut layer,
+                    remove::Actions { access: State::removal_mut, cancel: cancel_remove, remove: remove_sandbox }),
+                // Settings shows with or without sbx, below.
+                Modal::Settings | Modal::None => {}
             }
-            new_sandbox::dialog(&s.draft, rows(s), s.openai == Account::Missing, &k, &mut layer,
-                new_sandbox::Actions { access: |s: &mut State| &mut s.draft, choose: choose_folder, create });
             match rows(s) {
                 [] => inventory::view(&s.inventory, &k, |s: &mut State, _: &mut Tx| refresh(s)),
                 rows => {
@@ -112,7 +120,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         }
         cli => setup::view(cli, &k, |s: &mut State, _: &mut Tx| start_check(s)),
     };
-    if s.settings_open {
+    if s.settings_open() {
         let sign_in_failed = s.open_failed.as_ref().filter(|(title, _)| title == accounts::SIGN_IN_TITLE).map(|(_, why)| why.clone());
         let section = accounts::section(accounts::Section {
             account: s.openai.clone(),
