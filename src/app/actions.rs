@@ -9,13 +9,12 @@ pub(super) const OPEN_WAKE: WakeKey = WakeKey::new(2);
 /// then behind Terminal and refreshing slowly.
 pub(super) const OPEN_REFRESH: f64 = 3.0;
 
-/// Open: opens the selected sandbox's agent in Terminal or Rex. Not while it's stopping.
+/// Open: opens the selected sandbox's agent in Terminal or Rex, when the menu bar's Open Session
+/// is enabled.
 pub(super) fn open_session(s: &mut State, tx: &mut Tx) {
+    if !menu::enabled(s).open { return }
     let Cli::Ready { path, .. } = &s.cli else { return };
     let Some(sandbox) = selected(s) else { return };
-    // Not while it stops, or while a dialog is open: ⌘O comes from the menu bar, past dialogs.
-    // Nor without its workspace folder, which `sbx run` refuses.
-    if s.stopping.contains(&sandbox.name) || s.modal.is_open() || sandbox.workspace_missing { return }
     let job = session::Job::agent(path, sandbox);
     launch(s, job, tx);
 }
@@ -68,10 +67,9 @@ pub(super) fn opened(s: &mut State, (name, opened): Opened, tx: &mut Tx) {
 /// agents' tabs but Rex keeps their session, so the session Pail opened the sandbox in closes too
 /// once it's empty, still as part of stopping, so Open can't add a tab to it as it goes.
 pub(super) fn stop_sandbox(s: &mut State, _: &mut Tx) {
+    if !menu::enabled(s).stop { return }
     let Cli::Ready { path, .. } = &s.cli else { return };
     let Some(sandbox) = selected(s) else { return };
-    // The menu bar reaches past dialogs, so Stop waits for them to close.
-    if sandbox.status != "running" || s.stopping.contains(&sandbox.name) || s.modal.is_open() { return }
     let (stop, path, name) = (s.backend.stop, path.clone(), sandbox.name.clone());
     let close = s.rex.as_ref().zip(s.rex_sessions.get(&name))
         .map(|(rex, session)| (s.backend.close_rex_session, rex.cli.clone(), session.clone()));
@@ -117,8 +115,8 @@ pub(super) fn stopped(s: &mut State, (name, stopped): Stopped, _: &mut Tx) {
 /// Remove…: asks to confirm removing the selected sandbox, when it's stopped. Not over another
 /// dialog.
 pub(super) fn ask_remove(s: &mut State, tx: &mut Tx) {
-    if !matches!(s.cli, Cli::Ready { .. }) || s.modal.is_open() { return }
-    let Some(sandbox) = selected(s).filter(|sb| sb.status == "stopped") else { return };
+    if !menu::enabled(s).remove { return }
+    let Some(sandbox) = selected(s) else { return };
     let removal = remove::Removal::new(sandbox);
     s.modal = Modal::Remove(removal);
     tx.focus("remove-name", false);

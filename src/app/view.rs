@@ -69,6 +69,7 @@ pub(super) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
+    menu::sync(s);
     let k = Kit::neutral(s.scheme.dark(cx.system_dark()));
     let mut sidebar = rows(s).iter().fold(Sidebar::new().label("Sandboxes"), |list, sb| {
         let name = sb.name.clone();

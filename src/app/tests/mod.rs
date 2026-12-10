@@ -5,6 +5,7 @@ mod account;
 mod actions;
 mod create;
 mod listing;
+mod menu_bar;
 mod preferences;
 mod recovery;
 mod window;

@@ -108,7 +108,7 @@ pub(super) fn sample_scene(s: &mut State, selected: Option<&str>) {
 }
 
 /// `name`'s workspace folder moved away.
-fn missing_workspace(s: &mut State, name: &str) {
+pub(super) fn missing_workspace(s: &mut State, name: &str) {
     let list = sandbox::samples().into_iter()
         .map(|sb| Sandbox { workspace_missing: sb.name == name, ..sb })
         .collect();

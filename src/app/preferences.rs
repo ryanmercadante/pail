@@ -4,7 +4,7 @@ use super::*;
 
 /// Settings… (⌘,), and the button in the sidebar's footer. Not over the New Sandbox form.
 pub(super) fn open_settings(s: &mut State, _: &mut Tx) {
-    if s.modal.is_open() { return }
+    if !menu::enabled(s).settings { return }
     s.modal = Modal::Settings;
     start_account_check(s);
 }

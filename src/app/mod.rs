@@ -6,12 +6,14 @@ mod account;
 mod actions;
 mod create;
 mod listing;
+mod menu;
 mod preferences;
 mod scenes;
 #[cfg(test)]
 mod tests;
 mod view;
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -137,6 +139,8 @@ struct State {
     backend: Backend,
     /// Brings background answers back to the UI thread.
     handle: AppHandle<State>,
+    /// What the menu bar last showed enabled, so it's only replaced when that changes.
+    menu: Cell<Option<menu::Enabled>>,
 }
 
 /// The dialog over the window. There's only ever one, so one can't open over another, and each
@@ -238,7 +242,7 @@ fn app_with(backend: Backend) -> rune::App<State> {
     let chrome = Chrome { full_size_content: true, traffic_lights: Some((16.0, 25.0)), drag_regions: true };
     let app = rune::App::new(spec).chrome(chrome);
     let (handle, ready) = (app.handle(), app.handle());
-    app.init(move || {
+    let app = app.init(move || {
         let (prefs, rex) = ((backend.prefs)(), (backend.find_rex)());
         let scheme = Scheme::saved(&prefs);
         handle.set_color_scheme(scheme.native());
@@ -273,20 +277,12 @@ fn app_with(backend: Backend) -> rune::App<State> {
             account_error: None,
             backend,
             handle,
+            menu: Cell::new(None),
         }
     })
     // The first check starts once the window is up, so launch never waits on it.
     .on_ready(move |_| ready.update(|s, _| start_check(s)))
-    .on_focus(focus_changed)
-    .menu_item(MenuItem::new("New Sandbox…", new_sandbox).id("new-sandbox").menu("File")
-        .key_equivalent(shortcuts::parse(shortcuts::NEW_SANDBOX)))
-    .menu_item(MenuItem::new("Settings…", open_settings).id("settings")
-        .key_equivalent(shortcuts::parse(shortcuts::SETTINGS)))
-    .menu_item(MenuItem::new("Open Session", open_session).id("open-session").menu("File")
-        .key_equivalent(shortcuts::parse(shortcuts::OPEN_SESSION)))
-    .menu_item(MenuItem::new("Stop Sandbox", stop_sandbox).id("stop-sandbox").menu("File"))
-    // No ⌘⌫: as a menu shortcut it would take ⌘⌫ from text fields, this dialog's included.
-    .menu_item(MenuItem::new("Remove Sandbox…", ask_remove).id("remove-sandbox").menu("File"))
-    .menu_item(MenuItem::new("Refresh", |s, _| refresh(s)).id("refresh").menu("View")
-        .key_equivalent(shortcuts::parse(shortcuts::REFRESH)))
+    .on_focus(focus_changed);
+    // Greyed out until the first frame brings them in line with the state.
+    menu::items(menu::Enabled::default()).into_iter().fold(app, rune::App::menu_item)
 }

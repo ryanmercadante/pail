@@ -5,7 +5,7 @@ use super::*;
 /// New Sandbox: opens the form, with the name field focused. Not again while it's open: ⌘N comes
 /// from the menu bar, past the dialog, and a new form would lose track of a create under way.
 pub(super) fn new_sandbox(s: &mut State, tx: &mut Tx) {
-    if !matches!(s.cli, Cli::Ready { .. }) || s.modal.is_open() { return }
+    if !menu::enabled(s).new_sandbox { return }
     s.modal = Modal::NewSandbox(Draft::default());
     tx.focus("new-name", false);
 }
