@@ -85,7 +85,7 @@ fn a_long_error_scrolls_and_leaves_retry_in_the_card() {
 #[test]
 fn a_sandbox_created_with_the_cli_is_listed_with_its_details() {
     fn one(_: &Path) -> Result<Vec<Sandbox>, String> {
-        Ok(vec![Sandbox { name: "opencode-learn".into(), status: "stopped".into(), agent: "opencode".into(), workspaces: vec!["/Users/dev/learn ai/starter".into()] }])
+        Ok(vec![Sandbox { name: "opencode-learn".into(), status: "stopped".into(), agent: "opencode".into(), workspaces: vec!["/Users/dev/learn ai/starter".into()], ..Sandbox::default() }])
     }
     let mut rt = launch_with((900.0, 600.0), Backend { check: sample_ready, list: one, create: create_ok, ..offline() });
     wait_until(&mut rt, loaded);
@@ -138,17 +138,17 @@ fn no_sandboxes_says_so_and_can_check_again() {
 #[test]
 fn a_failed_list_shows_what_sbx_said_and_retry_lists_again() {
     static CALLS: AtomicUsize = AtomicUsize::new(0);
-    fn signed_out_then_in(_: &Path) -> Result<Vec<Sandbox>, String> {
+    fn slow_then_fine(_: &Path) -> Result<Vec<Sandbox>, String> {
         match CALLS.fetch_add(1, Ordering::SeqCst) {
-            0 => Err("You are not signed in. Run: sbx login".into()),
+            0 => Err("sbx ls didn't finish within 15 seconds.".into()),
             _ => Ok(samples()),
         }
     }
 
-    let mut rt = launch_with((900.0, 600.0), Backend { check: sample_ready, list: signed_out_then_in, create: create_ok, ..offline() });
+    let mut rt = launch_with((900.0, 600.0), Backend { check: sample_ready, list: slow_then_fine, create: create_ok, ..offline() });
     wait_until(&mut rt, |s| matches!(s.inventory, Inventory::Failed(_)));
     assert_eq!(text_of(&rt, "inventory/title").as_deref(), Some("Couldn't list sandboxes"));
-    assert_eq!(text_of(&rt, "inventory/code").as_deref(), Some("You are not signed in. Run: sbx login"));
+    assert_eq!(text_of(&rt, "inventory/code").as_deref(), Some("sbx ls didn't finish within 15 seconds."));
     assert_eq!(text_of(&rt, "cli-version").as_deref(), Some("sbx v0.55.0"), "the CLI itself is fine");
 
     click(&mut rt, "inventory-reload");

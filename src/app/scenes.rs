@@ -87,7 +87,11 @@ pub(super) const SCENES: &[Scene] = &[
     ("list-loading", |s| s.cli = sample_ready()),
     ("list-empty", |s| { s.cli = sample_ready(); s.inventory = Inventory::Loaded(Vec::new()) }),
     ("refresh-failed", |s| { sample_scene(s, None); s.refresh_failed = Some("error: sandboxd is not running".into()) }),
-    ("list-failed", |s| { s.cli = sample_ready(); s.inventory = Inventory::Failed("You are not signed in to Docker.\nRun `sbx login` and try again.".into()) }),
+    ("list-failed", |s| { s.cli = sample_ready(); s.inventory = Inventory::Failed("sbx ls didn't finish within 15 seconds.".into()) }),
+    ("signed-out", |s| { s.cli = sample_ready(); s.inventory = Inventory::Failed("error: not signed in to Docker\n  try: sbx login".into()) }),
+    ("daemon-failed", |s| { s.cli = sample_ready(); s.inventory = Inventory::Failed("error: start daemon: the startup deadline passed before the daemon could be started".into()) }),
+    ("workspace-missing", |s| { sample_scene(s, Some("codex-pail")); missing_workspace(s, "codex-pail") }),
+    ("workspace-missing-running", |s| { sample_scene(s, None); missing_workspace(s, sandbox::samples()[0].name.clone().as_str()) }),
 
 ];
 
@@ -101,6 +105,15 @@ pub(super) fn sample_scene(s: &mut State, selected: Option<&str>) {
     s.cli = sample_ready();
     listed(s, (s.listings.current(), Ok(sandbox::samples())));
     if let Some(name) = selected { s.selected = Some(name.into()) }
+}
+
+/// `name`'s workspace folder moved away.
+fn missing_workspace(s: &mut State, name: &str) {
+    let list = sandbox::samples().into_iter()
+        .map(|sb| Sandbox { workspace_missing: sb.name == name, ..sb })
+        .collect();
+    let attempt = s.listings.next();
+    listed(s, (attempt, Ok(list)));
 }
 
 /// Opens an empty New Sandbox form and returns it.

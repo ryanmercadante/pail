@@ -25,7 +25,7 @@ use crate::cli::{rex, sbx, session};
 use crate::sandbox::{self, Sandbox};
 use crate::ui::{accounts, detail, inventory, new_sandbox, remove, settings, setup, shortcuts, status};
 use accounts::Account;
-use inventory::Inventory;
+use inventory::{Inventory, Trouble};
 use new_sandbox::{AGENT, Draft};
 use rex::Rex;
 use sbx::Cli;

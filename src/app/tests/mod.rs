@@ -6,6 +6,7 @@ mod actions;
 mod create;
 mod listing;
 mod preferences;
+mod recovery;
 mod window;
 
 use super::*;
@@ -191,7 +192,7 @@ fn choose_in(rt: &mut Runtime<State>, folder: Option<&str>) {
 
 /// A sandbox `sbx create` made on `folder`, as `sbx ls` would then list it.
 fn made(name: &str, folder: &Path) -> Sandbox {
-    Sandbox { name: name.into(), status: "running".into(), agent: AGENT.into(), workspaces: vec![folder.display().to_string()] }
+    Sandbox { name: name.into(), status: "running".into(), agent: AGENT.into(), workspaces: vec![folder.display().to_string()], ..Sandbox::default() }
 }
 
 /// Return in the name field runs the same action as the Create button.

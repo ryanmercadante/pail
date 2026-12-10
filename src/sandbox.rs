@@ -16,6 +16,10 @@ pub struct Sandbox {
     /// The host folders the agent works on. `sbx create` without a path gives a sandbox none.
     #[serde(default, deserialize_with = "null_as_empty")]
     pub workspaces: Vec<String>,
+    /// sbx can't find the workspace folder on the Mac: it was moved, renamed or deleted. `sbx run`
+    /// refuses the sandbox, running or not, until the folder is back.
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub workspace_missing: bool,
 }
 
 /// sbx is written in Go, whose JSON encoder writes a nil list as `null` rather than `[]`.
@@ -33,6 +37,7 @@ pub fn samples() -> Vec<Sandbox> {
         status: status.into(),
         agent: agent.into(),
         workspaces: workspaces.iter().map(|w| (*w).into()).collect(),
+        workspace_missing: false,
     };
     vec![
         sample("codex-docker-sandboxes-desktop-manager-experiment", "running", "codex", &["/Users/dev/code/docker-sandboxes-desktop-manager-experiment"]),

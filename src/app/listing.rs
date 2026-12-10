@@ -72,7 +72,8 @@ pub(super) fn start_list(s: &mut State) {
 
 /// Applies the latest listing. The selection stays while its sandbox is listed and clears when it
 /// goes. The first list to arrive selects its first sandbox. A failure replaces only a list that
-/// isn't showing yet; one already up stays, with a note in the sidebar. False for an answer a newer
+/// isn't showing yet; one already up stays, with a note in the sidebar. Being signed out replaces
+/// it too, since none of its sandboxes can be used until signing in. False for an answer a newer
 /// listing has replaced, which is dropped.
 pub(super) fn listed(s: &mut State, (attempt, answer): (Attempt, Result<Vec<Sandbox>, String>)) -> bool {
     if attempt != s.listings.current() { return false }
@@ -80,7 +81,7 @@ pub(super) fn listed(s: &mut State, (attempt, answer): (Attempt, Result<Vec<Sand
     let first = !matches!(s.inventory, Inventory::Loaded(_));
     s.inventory = match answer {
         Ok(list) => Inventory::Loaded(list),
-        Err(message) if !first => {
+        Err(message) if !first && inventory::trouble(&message) != Trouble::SignedOut => {
             s.refresh_failed = Some(message);
             return true;
         }
@@ -94,6 +95,21 @@ pub(super) fn listed(s: &mut State, (attempt, answer): (Attempt, Result<Vec<Sand
         _ => None,
     };
     true
+}
+
+/// Sign In… on the signed-out card: `sbx login` in the terminal app. Coming back to the window
+/// checks again.
+pub(super) fn docker_sign_in(s: &mut State, tx: &mut Tx) {
+    let Cli::Ready { path, .. } = &s.cli else { return };
+    let job = inventory::sign_in_job(path);
+    launch(s, job, tx);
+}
+
+/// Run Diagnostics… on the card for a daemon that didn't start: `sbx diagnose` in the terminal app.
+pub(super) fn diagnose(s: &mut State, tx: &mut Tx) {
+    let Cli::Ready { path, .. } = &s.cli else { return };
+    let job = inventory::diagnose_job(path);
+    launch(s, job, tx);
 }
 
 /// Refreshes the list on a timer, also while Pail is behind other windows, so changes made in

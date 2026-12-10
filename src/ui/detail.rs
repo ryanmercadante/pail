@@ -37,15 +37,18 @@ pub fn view<S: 'static>(sandbox: Option<&Sandbox>, k: &Kit, open: Open<S>, stop:
             .child(text(label.to_owned()).font(k.ty.small).color(k.c.text_faint))
             .child(text(value.to_owned()).key("value").font(k.ty.ui).color(ink).wrap())
     };
+    let ink = if s.workspace_missing { k.c.warning.fg } else { k.c.text_base };
     let workspaces = match s.workspaces.as_slice() {
         [] => field("detail-workspace", "Workspace", "None", k.c.text_faint),
-        [one] => field("detail-workspace", "Workspace", one, k.c.text_base),
-        many => field("detail-workspace", "Workspaces", &many.join("\n"), k.c.text_base),
+        [one] => field("detail-workspace", "Workspace", one, ink),
+        many => field("detail-workspace", "Workspaces", &many.join("\n"), ink),
     };
     let button = if open.opening {
         Button::new("Opening…").variant(ButtonVariant::Loading)
     } else if stop.stopping {
         Button::new(format!("Open in {}", open.app)).disabled(true)
+    } else if s.workspace_missing {
+        Button::new(format!("Open in {}", open.app)).disabled(true).help("sbx won't open it until its workspace folder is back")
     } else {
         Button::new(format!("Open in {}", open.app)).help(format!("Runs sbx run --name {} in {} (⌘O)", s.name, open.app)).on_press_tx(open.press)
     };
@@ -67,10 +70,22 @@ pub fn view<S: 'static>(sandbox: Option<&Sandbox>, k: &Kit, open: Open<S>, stop:
             .child(row().gap(8.0)
                 .children(stop_button)
                 .child(button.build(k).key("detail-open"))))
+        .children(s.workspace_missing.then(|| missing(k, &s.status)))
         .children(open.error.map(|message| error(k, "detail-open-error", message)))
         .children(stop.error.map(|message| error(k, "detail-stop-error", message)))
         .child(workspaces)
         .child(field("detail-agent", "Agent", &s.agent, k.c.text_base))
+}
+
+/// The workspace folder is gone from where sbx mounted it, and what to do: put it back, or
+/// remove the sandbox, which a running one has to stop for first.
+fn missing(k: &Kit, status: &str) -> El {
+    let remove = if status == "stopped" { "remove the sandbox" } else { "stop and remove the sandbox" };
+    col().key("detail-workspace-missing").w_full().gap(4.0).padding(12.0).radius(6.0)
+        .fill(k.c.warning.bg).border(1.0, k.c.warning.border)
+        .child(text("Workspace folder is missing").key("title").font(k.ty.ui_medium).color(k.c.warning.fg))
+        .child(text(format!("It was moved, renamed or deleted, and sbx won't open this sandbox until it's back. Move it back to the path below and Pail will notice, or {remove}: your files stay wherever they are now."))
+            .font(k.ty.small).color(k.c.text_base).wrap())
 }
 
 fn error(k: &Kit, key: &str, message: String) -> El {

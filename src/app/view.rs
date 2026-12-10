@@ -108,7 +108,16 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 Modal::Settings | Modal::None => {}
             }
             match rows(s) {
-                [] => inventory::view(&s.inventory, &k, |s: &mut State, _: &mut Tx| refresh(s)),
+                [] => inventory::view(&s.inventory, &k, inventory::Actions {
+                    reload: |s, _| refresh(s),
+                    sign_in: docker_sign_in,
+                    diagnose,
+                    app: open_in(s).label(),
+                    opening: s.opening_until.is_some(),
+                    error: s.open_failed.as_ref()
+                        .filter(|(title, _)| [inventory::SIGN_IN_TITLE, inventory::DIAGNOSE_TITLE].contains(&title.as_str()))
+                        .map(|(_, why)| why.clone()),
+                }),
                 rows => {
                     let sandbox = s.selected.as_deref().and_then(|name| rows.iter().find(|r| r.name == name));
                     let failed = |failed: &Option<(String, String)>| failed.as_ref().filter(|(name, _)| s.selected.as_ref() == Some(name)).map(|(_, why)| why.clone());

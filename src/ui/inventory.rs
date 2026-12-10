@@ -1,9 +1,12 @@
 //! The sandboxes `sbx ls` last reported, and what the detail card shows while there are none to
-//! pick from: loading, an empty inventory, or a failed listing.
+//! pick from: loading, an empty inventory, or a failed listing with the next step to take.
 
-use rune::{El, Tx};
+use std::path::Path;
+
+use rune::{El, Tx, col, row, text};
 use rune_kit::{Button, Kit};
 
+use crate::cli::session::Job;
 use crate::ui::notice;
 use crate::sandbox::Sandbox;
 
@@ -27,15 +30,123 @@ impl Inventory {
     }
 }
 
-/// The card for an inventory with nothing to select. `reload` lists again.
-pub fn view<S: 'static>(inventory: &Inventory, k: &Kit, reload: impl Fn(&mut S, &mut Tx) + 'static) -> El {
+/// Why `sbx ls` failed, as far as what it said tells.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Trouble {
+    /// `error: not signed in to Docker` / `try: sbx login`, as v0.55.0 says it.
+    SignedOut,
+    /// `sbx ls` starts a stopped daemon itself, silently, so this is one that didn't start: sbx
+    /// says `start daemon: …`, `daemon failed to start properly within …`, `daemon exited
+    /// unexpectedly` and the like.
+    Daemon,
+    Other,
+}
+
+pub fn trouble(message: &str) -> Trouble {
+    let message = message.to_ascii_lowercase();
+    if message.contains("not signed in") {
+        Trouble::SignedOut
+    } else if message.contains("daemon") {
+        Trouble::Daemon
+    } else {
+        Trouble::Other
+    }
+}
+
+pub const SIGN_IN_TITLE: &str = "Sign in to Docker";
+pub const DIAGNOSE_TITLE: &str = "Diagnose Docker Sandboxes";
+
+/// `sbx login`: Docker's sign-in, which opens the browser. It stays open after, so what sbx said
+/// can be read.
+pub fn sign_in_job(sbx: &Path) -> Job {
+    Job {
+        title: SIGN_IN_TITLE.into(),
+        purpose: "sign in to Docker for Docker Sandboxes".into(),
+        cwd: None,
+        argv: vec![sbx.to_string_lossy().into_owned(), "login".into()],
+        keep_open: true,
+    }
+}
+
+/// `sbx diagnose`: sbx's own report on what's wrong with the install, the daemon included.
+pub fn diagnose_job(sbx: &Path) -> Job {
+    Job {
+        title: DIAGNOSE_TITLE.into(),
+        purpose: "diagnose the Docker Sandboxes install".into(),
+        cwd: None,
+        argv: vec![sbx.to_string_lossy().into_owned(), "diagnose".into()],
+        keep_open: true,
+    }
+}
+
+/// What the card does: list again, and run sign-in or diagnostics in the terminal app.
+pub struct Actions<S> {
+    pub reload: fn(&mut S, &mut Tx),
+    pub sign_in: fn(&mut S, &mut Tx),
+    pub diagnose: fn(&mut S, &mut Tx),
+    /// The terminal app they run in: Terminal or Rex.
+    pub app: &'static str,
+    /// Just pressed, so the buttons wait.
+    pub opening: bool,
+    /// Why sign-in or diagnostics didn't open.
+    pub error: Option<String>,
+}
+
+/// The card for an inventory with nothing to select.
+pub fn view<S: 'static>(inventory: &Inventory, k: &Kit, actions: Actions<S>) -> El {
+    let retry = |label: &str| Button::new(label).on_press_tx(actions.reload).build(k).key("inventory-reload");
+    let launches = |button: Button, key: &str| {
+        let button = if actions.opening { button.disabled(true) } else { button };
+        col().gap(10.0)
+            .child(row().gap(8.0).center_y().child(button.build(k).key(key)).child(retry("Retry")))
+            .children(actions.error.clone().map(|message| {
+                text(message).key("inventory-open-error").font(k.ty.small).color(k.c.danger.fg).selectable(true).wrap()
+            }))
+    };
     match inventory {
         Inventory::Loading => notice::loading(k, "inventory", "Loading sandboxes…"),
         Inventory::Loaded(_) => notice::message(k, "inventory", "No sandboxes yet",
             "Sandboxes you create with sbx in Terminal appear in this list.",
-            None, Button::new("Check again").on_press_tx(reload).build(k).key("inventory-reload")),
-        Inventory::Failed(message) => notice::message(k, "inventory", "Couldn't list sandboxes",
-            "Asking sbx for your sandboxes failed:", Some(message),
-            Button::new("Retry").on_press_tx(reload).build(k).key("inventory-reload")),
+            None, retry("Check again")),
+        Inventory::Failed(message) => match trouble(message) {
+            Trouble::SignedOut => notice::message(k, "inventory", SIGN_IN_TITLE,
+                &format!("Docker Sandboxes needs a Docker account. Sign in from {}, then come back: Pail checks again when its window comes to the front.", actions.app),
+                None,
+                launches(Button::new("Sign In…").help(format!("Runs sbx login in {}", actions.app)).on_press_tx(actions.sign_in), "inventory-sign-in")),
+            Trouble::Daemon => notice::message(k, "inventory", "Docker Sandboxes didn't start",
+                "sbx starts its background service when Pail asks for your sandboxes, and this time it didn't start. Retry, or run sbx's diagnostics to see why:",
+                Some(message),
+                launches(Button::new("Run Diagnostics…").help(format!("Runs sbx diagnose in {}", actions.app)).on_press_tx(actions.diagnose), "inventory-diagnose")),
+            Trouble::Other => notice::message(k, "inventory", "Couldn't list sandboxes",
+                "Asking sbx for your sandboxes failed:", Some(message), retry("Retry")),
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tells_why_a_listing_failed() {
+        // As v0.55.0 says it, signed out.
+        assert_eq!(trouble("error: not signed in to Docker\n  try: sbx login"), Trouble::SignedOut);
+        for daemon in [
+            "error: start daemon: the startup deadline passed before the daemon could be started",
+            "error: daemon failed to start properly within 30s",
+            "error: daemon exited unexpectedly: exit status 1",
+        ] {
+            assert_eq!(trouble(daemon), Trouble::Daemon, "{daemon}");
+        }
+        assert_eq!(trouble("sbx ls didn't finish within 15 seconds."), Trouble::Other);
+    }
+
+    #[test]
+    fn signs_in_and_diagnoses_in_a_window_that_stays_open() {
+        let sbx = Path::new("/opt/homebrew/bin/sbx");
+        let (sign_in, diagnose) = (sign_in_job(sbx), diagnose_job(sbx));
+        assert_eq!(sign_in.argv, ["/opt/homebrew/bin/sbx", "login"]);
+        assert_eq!(diagnose.argv, ["/opt/homebrew/bin/sbx", "diagnose"]);
+        assert!(sign_in.keep_open && diagnose.keep_open);
     }
 }

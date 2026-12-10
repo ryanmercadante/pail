@@ -14,7 +14,8 @@ pub(super) fn open_session(s: &mut State, tx: &mut Tx) {
     let Cli::Ready { path, .. } = &s.cli else { return };
     let Some(sandbox) = selected(s) else { return };
     // Not while it stops, or while a dialog is open: ⌘O comes from the menu bar, past dialogs.
-    if s.stopping.contains(&sandbox.name) || s.modal.is_open() { return }
+    // Nor without its workspace folder, which `sbx run` refuses.
+    if s.stopping.contains(&sandbox.name) || s.modal.is_open() || sandbox.workspace_missing { return }
     let job = session::Job::agent(path, sandbox);
     launch(s, job, tx);
 }

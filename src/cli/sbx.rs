@@ -406,8 +406,18 @@ mod tests {
 
     #[test]
     fn parses_the_installed_clis_list() {
-        let want = Sandbox { name: "opencode-learn-ai-coding-starter".into(), status: "stopped".into(), agent: "opencode".into(), workspaces: vec!["/Users/dev/learn-ai-coding-starter".into()] };
+        let want = Sandbox { name: "opencode-learn-ai-coding-starter".into(), status: "stopped".into(), agent: "opencode".into(), workspaces: vec!["/Users/dev/learn-ai-coding-starter".into()], workspace_missing: false };
         assert_eq!(parse_list(LS_ONE.as_bytes()).unwrap(), vec![want]);
+    }
+
+    /// v0.55.0 lists a sandbox whose workspace folder was moved away with these two flags, running
+    /// or stopped, and drops them once the folder is back.
+    #[test]
+    fn reads_a_moved_workspace() {
+        let listed = br#"[{"name":"pail-probe","id":"f2a7ab6e-59cd-48bb-a931-4da1184f2b7e","agent":"codex","status":"stopped","last_used_at":"2026-12-10T13:23:36.174191Z","mounts":["/Users/dev/move probe/ws:/Users/dev/move probe/ws"],"workspaces":["/Users/dev/move probe/ws"],"created_at":"2026-12-10T13:23:33Z","mount_missing":true,"workspace_missing":true}]"#;
+        let got = parse_list(listed).unwrap();
+        assert!(got[0].workspace_missing);
+        assert_eq!(got[0].workspaces, ["/Users/dev/move probe/ws"]);
     }
 
     #[test]
