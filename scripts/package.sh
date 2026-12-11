@@ -22,8 +22,8 @@ set -eu
 cd "$(dirname "$0")/.."
 
 case "${1:-}" in
-    "") profile=release; id=dev.pail.Pail ;;
-    --debug) profile=debug; id=dev.pail.Pail.debug ;;
+    "") profile=release; id=dev.ryanmerc.Pail ;;
+    --debug) profile=debug; id=dev.ryanmerc.Pail.debug ;;
     *) echo "usage: $0 [--debug]" >&2; exit 2 ;;
 esac
 

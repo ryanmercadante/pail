@@ -82,7 +82,7 @@ const SBX: Backend = Backend {
     remove_account: sbx::remove_openai_account,
     find_rex: rex::find,
     close_rex_session: rex::close_if_empty,
-    prefs: || Prefs::open(settings::PREFS_ID),
+    prefs: settings::open_prefs,
     documents: Documents::find,
 };
 

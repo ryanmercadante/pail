@@ -7,8 +7,43 @@ use rune::prefs::Prefs;
 use rune::{Color, El, Icon, ScrollSpec, Tx, col, el, icon, row, spacer, text};
 use rune_kit::{Dialog, IconButton, IconButtonVariant, Kit, Palette, SegmentedControl, glyphs};
 use serde::{Deserialize, Serialize};
-/// The folder in Application Support Pail's settings live in.
-pub const PREFS_ID: &str = "dev.pail.Pail";
+use std::io;
+use std::path::Path;
+
+/// The folder in Application Support Pail's settings live in, named for Pail's bundle ID.
+pub const PREFS_ID: &str = "dev.ryanmerc.Pail";
+
+/// Where Pail 0.1.0 kept them, before the bundle ID moved to ryanmerc.dev.
+const OLD_PREFS_ID: &str = "dev.pail.Pail";
+
+/// Pail's settings. The first time, it moves 0.1.0's folder to the new name, so they carry over.
+pub fn open_prefs() -> Prefs {
+    open_moving(Prefs::open)
+}
+
+/// The settings `open` gives for [`PREFS_ID`], after moving [`OLD_PREFS_ID`]'s folder beside it
+/// to its place when only the old one is there.
+fn open_moving(open: impl Fn(&str) -> Prefs) -> Prefs {
+    let prefs = open(PREFS_ID);
+    let Some(new) = prefs.path().and_then(Path::parent).map(Path::to_path_buf) else { return prefs };
+    let Some(old) = new.parent().map(|base| base.join(OLD_PREFS_ID)) else { return prefs };
+    match move_folder(&old, &new) {
+        Ok(true) => open(PREFS_ID),
+        Ok(false) => prefs,
+        Err(e) => {
+            eprintln!("pail: couldn't move settings from {} to {}: {e}", old.display(), new.display());
+            prefs
+        }
+    }
+}
+
+/// Moves `old` to `new` when `old` is there and `new` isn't, and says whether it did.
+fn move_folder(old: &Path, new: &Path) -> io::Result<bool> {
+    if !old.is_dir() || new.exists() {
+        return Ok(false);
+    }
+    std::fs::rename(old, new).map(|()| true)
+}
 
 /// The key for [`OpenIn`].
 const OPEN_IN: &str = "open_sessions_in";
@@ -358,6 +393,49 @@ pub fn description(k: &Kit, s: impl Into<String>) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
+
+    /// An empty Application Support of the test's own, and an opener for settings in it.
+    fn support(name: &str) -> (PathBuf, impl Fn(&str) -> Prefs) {
+        let base = std::env::temp_dir().join(format!("pail test {}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let at = base.clone();
+        (base, move |id: &str| Prefs::at(at.join(id).join("prefs.json")))
+    }
+
+    #[test]
+    fn settings_from_0_1_0_move_to_the_new_folder() {
+        let (base, open) = support("move");
+        // Rex is installed, so Terminal can only come from the old settings.
+        OpenIn::Terminal.save(&mut open(OLD_PREFS_ID));
+        let prefs = open_moving(&open);
+        assert_eq!(OpenIn::saved(&prefs, true), OpenIn::Terminal);
+        assert!(base.join(PREFS_ID).join("prefs.json").is_file());
+        assert!(!base.join(OLD_PREFS_ID).exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn settings_already_in_the_new_folder_stay() {
+        let (base, open) = support("stay");
+        OpenIn::Terminal.save(&mut open(OLD_PREFS_ID));
+        OpenIn::Rex.save(&mut open(PREFS_ID));
+        assert_eq!(OpenIn::saved(&open_moving(&open), false), OpenIn::Rex, "the new folder wins");
+        assert!(base.join(OLD_PREFS_ID).join("prefs.json").is_file(), "the old one is left alone");
+
+        std::fs::remove_dir_all(base.join(OLD_PREFS_ID)).unwrap();
+        assert_eq!(OpenIn::saved(&open_moving(&open), false), OpenIn::Rex, "only the new one");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn no_settings_yet_makes_no_folders() {
+        let (base, open) = support("none");
+        assert_eq!(OpenIn::saved(&open_moving(&open), true), OpenIn::Rex);
+        assert_eq!(std::fs::read_dir(&base).unwrap().count(), 0);
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     #[test]
     fn the_color_scheme_follows_macos_until_one_is_chosen() {
