@@ -133,6 +133,8 @@ if [ "$profile" = release ]; then
     # ditto keeps the bundle's signature and permissions, which a plain zip can lose.
     (cd target/release && ditto -c -k --keepParent Pail.app "$zip")
     echo "Built $app (macOS $minos or later, $arch) and target/release/$zip"
+    # For the Homebrew cask, Casks/pail.rb in github.com/ryanmercadante/homebrew-tap.
+    echo "sha256 $(shasum -a 256 "target/release/$zip" | cut -d ' ' -f 1)"
 else
     echo "Built $app. Open it from Finder, or: open $app"
 fi
