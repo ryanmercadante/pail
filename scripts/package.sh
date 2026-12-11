@@ -12,6 +12,9 @@
 # The release app carries Contents/Resources/THIRD_PARTY_NOTICES.txt, which the licenses of the
 # crates and fonts compiled into it ask for. It's made with cargo-about:
 #   cargo install --locked --features cli cargo-about@0.9.3
+#
+# The icon is compiled from assets/Pail.icon with Xcode's actool, so both apps need Xcode 26 or
+# later, not just the Command Line Tools. scripts/icon/draw.py draws its pail.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -23,6 +26,10 @@ esac
 
 if [ "$profile" = release ] && ! command -v cargo-about > /dev/null; then
     echo "The release app's notices need cargo-about: cargo install --locked --features cli cargo-about@0.9.3" >&2
+    exit 1
+fi
+if ! xcrun --find actool > /dev/null 2>&1; then
+    echo "The app icon needs Xcode's actool: install Xcode, then sudo xcode-select -s /Applications/Xcode.app" >&2
     exit 1
 fi
 if [ "$profile" = release ]; then cargo build --release; else cargo build; fi
@@ -39,6 +46,17 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin" "$app/Contents/MacOS/Pail"
 # .txt, so macOS knows what opens them from Help.
 cp LICENSE "$app/Contents/Resources/LICENSE.txt"
+# Assets.car holds the icon's light, dark and tinted looks for macOS 26 and later; Pail.icns is a
+# flat copy for older macOS. actool can exit 0 having written neither, so check for both, and
+# show what it said either way.
+icon_log=$(xcrun actool assets/Pail.icon --compile "$app/Contents/Resources" --app-icon Pail \
+    --platform macosx --target-device mac --minimum-deployment-target "$minos" \
+    --output-partial-info-plist "target/$profile/Pail-icon.plist" \
+    --output-format human-readable-text --errors --warnings 2>&1) || true
+if [ ! -f "$app/Contents/Resources/Assets.car" ] || [ ! -f "$app/Contents/Resources/Pail.icns" ]; then
+    printf 'actool made no icon from assets/Pail.icon:\n%s\n' "$icon_log" >&2
+    exit 1
+fi
 if [ "$profile" = release ]; then
     notices=$app/Contents/Resources/THIRD_PARTY_NOTICES.txt
     cargo about generate --locked -c scripts/notices/about.toml scripts/notices/about.hbs -o "$notices"
@@ -64,6 +82,8 @@ cat > "$app/Contents/Info.plist" <<PLIST
     <key>CFBundleDevelopmentRegion</key><string>en</string>
     <key>CFBundleDisplayName</key><string>Pail</string>
     <key>CFBundleExecutable</key><string>Pail</string>
+    <key>CFBundleIconFile</key><string>Pail</string>
+    <key>CFBundleIconName</key><string>Pail</string>
     <key>CFBundleIdentifier</key><string>$id</string>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
     <key>CFBundleName</key><string>Pail</string>
