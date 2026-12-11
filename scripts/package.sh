@@ -3,6 +3,9 @@
 #   scripts/package.sh          the release app, and a zip of it to share, in target/release
 #   scripts/package.sh --debug  the debug app in target/debug, for trying changes from Finder
 #
+# The release app is universal, built for Apple silicon and Intel; rust-toolchain.toml installs
+# both targets. The debug app is built only for this Mac, which is quicker.
+#
 # Finder starts apps with launchd's PATH (/usr/bin:/bin:/usr/sbin:/sbin), not your shell's, which
 # `cargo run` from a terminal doesn't show, so check changes from the app.
 #
@@ -32,13 +35,36 @@ if ! xcrun --find actool > /dev/null 2>&1; then
     echo "The app icon needs Xcode's actool: install Xcode, then sudo xcode-select -s /Applications/Xcode.app" >&2
     exit 1
 fi
-if [ "$profile" = release ]; then cargo build --release; else cargo build; fi
+if [ "$profile" = release ]; then
+    # Rust's Intel default is macOS 10.12, Apple silicon's 11.0. Build both for 11.0, the first
+    # macOS on Apple silicon, so the two halves of the app agree.
+    MACOSX_DEPLOYMENT_TARGET=11.0 cargo build --release --target aarch64-apple-darwin --target x86_64-apple-darwin
+    bin=target/universal-apple-darwin/release/pail
+    mkdir -p "$(dirname "$bin")"
+    lipo -create -output "$bin" target/aarch64-apple-darwin/release/pail target/x86_64-apple-darwin/release/pail
+    # This lipo checks one architecture at a time.
+    lipo "$bin" -verify_arch arm64
+    lipo "$bin" -verify_arch x86_64
+    arch=universal
+else
+    cargo build
+    bin=target/debug/pail
+    arch=$(lipo -archs "$bin" | tr ' ' '-')
+fi
 
 version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
-bin=target/$profile/pail
-# The oldest macOS the binary says it runs on, and what it's built for.
-minos=$(otool -l "$bin" | awk '/LC_BUILD_VERSION/ { found = 1 } found && $1 == "minos" { print $2; exit }')
-arch=$(lipo -archs "$bin" | tr ' ' '-')
+# The oldest macOS the binary runs on: the newest of what each architecture in it says, in
+# LC_BUILD_VERSION or, for targets before 10.14, LC_VERSION_MIN_MACOSX.
+minos=
+for a in $(lipo -archs "$bin"); do
+    m=$(otool -arch "$a" -l "$bin" | awk '/LC_BUILD_VERSION|LC_VERSION_MIN_MACOSX/ { found = 1 }
+        found && ($1 == "minos" || $1 == "version") { print $2; exit }')
+    if [ -z "$m" ]; then
+        echo "The $a part of $bin doesn't say which macOS it needs." >&2
+        exit 1
+    fi
+    minos=$(printf '%s\n%s\n' "$minos" "$m" | sort -t . -k 1,1n -k 2,2n -k 3,3n | tail -n 1)
+done
 
 app=target/$profile/Pail.app
 rm -rf "$app"

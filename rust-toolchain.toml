@@ -2,3 +2,5 @@
 [toolchain]
 channel = "1.99.1"
 components = ["clippy", "rustfmt"]
+# The release app is universal: Apple silicon and Intel.
+targets = ["aarch64-apple-darwin", "x86_64-apple-darwin"]
