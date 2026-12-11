@@ -19,11 +19,7 @@ Or download `Pail-<version>-macos-universal.zip` from
 [Releases](https://github.com/ryanmercadante/pail/releases), unzip it, and move `Pail.app` to
 Applications.
 
-Pail needs macOS 11 or later, on Apple silicon or Intel.
-
-Pail isn't notarized yet, so the first time you open it, macOS blocks it. Open **System Settings →
-Privacy & Security**, choose **Open Anyway** next to the message about Pail, and confirm. After
-that it opens normally.
+Pail needs macOS 11 or later, on Apple silicon or Intel. It's signed and notarized by Apple.
 
 ## Build from source
 
@@ -37,9 +33,12 @@ Then:
 
 ```sh
 cargo test
-scripts/package.sh          # the universal release app and its zip, in target/release
+scripts/package.sh --local  # the universal release app, signed ad hoc for this Mac, in target/release
 scripts/package.sh --debug  # a debug app in target/debug, for trying changes
 ```
+
+`scripts/package.sh` with no option builds the app to share: signed with a Developer ID,
+notarized, and zipped. The top of the script says what that needs.
 
 rustup installs the pinned toolchain and both macOS targets from `rust-toolchain.toml`.
 

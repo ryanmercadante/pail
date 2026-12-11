@@ -1,6 +1,10 @@
 #!/bin/sh
 # Builds Pail.app.
-#   scripts/package.sh          the release app, and a zip of it to share, in target/release
+#   scripts/package.sh          the release app, signed, notarized, and a zip of it to share, in
+#                               target/release
+#   scripts/package.sh --local  the same app signed ad hoc and not notarized, with no zip: for
+#                               trying the release build on this Mac, or building without a
+#                               Developer ID
 #   scripts/package.sh --debug  the debug app in target/debug, for trying changes from Finder
 #
 # The release app is universal, built for Apple silicon and Intel; rust-toolchain.toml installs
@@ -9,8 +13,14 @@
 # Finder starts apps with launchd's PATH (/usr/bin:/bin:/usr/sbin:/sbin), not your shell's, which
 # `cargo run` from a terminal doesn't show, so check changes from the app.
 #
-# The app is signed ad hoc, not with a Developer ID, and isn't notarized: on another Mac, macOS
-# blocks it the first time until it's allowed in System Settings > Privacy & Security.
+# The release app is signed with a Developer ID Application certificate, with the hardened
+# runtime, then sent to Apple to notarize, which usually takes a few minutes, and stapled, so
+# Gatekeeper opens it on any Mac, even offline. That needs, in your login keychain:
+#   - the certificate (Xcode > Settings > Accounts > Manage Certificates > + > Developer ID
+#     Application); with more than one, choose with PAIL_SIGN_IDENTITY="Developer ID Application: ..."
+#   - notarytool's credentials, saved with
+#       xcrun notarytool store-credentials pail-notary --apple-id EMAIL --team-id TEAMID
+#     and an app-specific password from account.apple.com; PAIL_NOTARY_PROFILE names another.
 #
 # The release app carries Contents/Resources/THIRD_PARTY_NOTICES.txt, which the licenses of the
 # crates and fonts compiled into it ask for. It's made with cargo-about:
@@ -22,9 +32,10 @@ set -eu
 cd "$(dirname "$0")/.."
 
 case "${1:-}" in
-    "") profile=release; id=dev.ryanmerc.Pail ;;
-    --debug) profile=debug; id=dev.ryanmerc.Pail.debug ;;
-    *) echo "usage: $0 [--debug]" >&2; exit 2 ;;
+    "") profile=release; id=dev.ryanmerc.Pail; sign=developer-id ;;
+    --local) profile=release; id=dev.ryanmerc.Pail; sign=local ;;
+    --debug) profile=debug; id=dev.ryanmerc.Pail.debug; sign=debug ;;
+    *) echo "usage: $0 [--local | --debug]" >&2; exit 2 ;;
 esac
 
 if [ "$profile" = release ] && ! command -v cargo-about > /dev/null; then
@@ -35,10 +46,33 @@ if ! xcrun --find actool > /dev/null 2>&1; then
     echo "The app icon needs Xcode's actool: install Xcode, then sudo xcode-select -s /Applications/Xcode.app" >&2
     exit 1
 fi
+# Check signing and notarizing can work before the build, which takes minutes.
+if [ "$sign" = developer-id ]; then
+    identity=${PAIL_SIGN_IDENTITY:-}
+    if [ -z "$identity" ]; then
+        identities=$(security find-identity -v -p codesigning | sed -n 's/.*"\(Developer ID Application: .*\)"$/\1/p')
+        case $(printf '%s' "$identities" | grep -c .) in
+            0) echo "There's no Developer ID Application certificate in your keychain; see the top of $0. Or build with --local." >&2; exit 1 ;;
+            1) identity=$identities ;;
+            *) printf 'More than one Developer ID Application certificate; choose with PAIL_SIGN_IDENTITY:\n%s\n' "$identities" >&2; exit 1 ;;
+        esac
+    elif ! security find-identity -v -p codesigning | grep -qF "\"$identity\""; then
+        echo "There's no valid signing certificate \"$identity\" in your keychain." >&2
+        exit 1
+    fi
+    notary=${PAIL_NOTARY_PROFILE:-pail-notary}
+    if ! xcrun notarytool history --keychain-profile "$notary" > /dev/null 2>&1; then
+        echo "notarytool can't sign in with the keychain profile $notary; see the top of $0. Or build with --local." >&2
+        exit 1
+    fi
+fi
 if [ "$profile" = release ]; then
     # Rust's Intel default is macOS 10.12, Apple silicon's 11.0. Build both for 11.0, the first
     # macOS on Apple silicon, so the two halves of the app agree.
-    MACOSX_DEPLOYMENT_TARGET=11.0 cargo build --release --target aarch64-apple-darwin --target x86_64-apple-darwin
+    # Rust keeps source paths in the binary for panic messages; write the home folder as ~, so
+    # the app shows no username or folders of the Mac it was built on.
+    MACOSX_DEPLOYMENT_TARGET=11.0 RUSTFLAGS="--remap-path-prefix=$HOME=~" \
+        cargo build --release --target aarch64-apple-darwin --target x86_64-apple-darwin
     bin=target/universal-apple-darwin/release/pail
     mkdir -p "$(dirname "$bin")"
     lipo -create -output "$bin" target/aarch64-apple-darwin/release/pail target/x86_64-apple-darwin/release/pail
@@ -123,18 +157,58 @@ cat > "$app/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
-# Seals the bundle, Info.plist included, so macOS sees one signed app.
-codesign --force --sign - "$app"
+# Seals the bundle, Info.plist included, so macOS sees one signed app. The release apps run with
+# the hardened runtime, which notarizing requires; --local does too, so it behaves the same. Pail
+# needs none of its exceptions: it opens Terminal with a .command file and Rex with its CLI, not
+# Apple Events. The debug app leaves it off, so a debugger can attach.
+case "$sign" in
+    developer-id) codesign --force --options runtime --timestamp --sign "$identity" "$app" ;;
+    local) codesign --force --options runtime --sign - "$app" ;;
+    debug) codesign --force --sign - "$app" ;;
+esac
 codesign --verify --strict "$app"
 
-if [ "$profile" = release ]; then
-    zip=Pail-$version-macos-$arch.zip
-    rm -f "target/release/$zip"
-    # ditto keeps the bundle's signature and permissions, which a plain zip can lose.
-    (cd target/release && ditto -c -k --keepParent Pail.app "$zip")
-    echo "Built $app (macOS $minos or later, $arch) and target/release/$zip"
-    # For the Homebrew cask, Casks/pail.rb in github.com/ryanmercadante/homebrew-tap.
-    echo "sha256 $(shasum -a 256 "target/release/$zip" | cut -d ' ' -f 1)"
-else
-    echo "Built $app. Open it from Finder, or: open $app"
-fi
+case "$sign" in
+    developer-id)
+        upload=target/release/Pail-notarize.zip
+        result=target/release/Pail-notarize.json
+        rm -f "$upload" "$result"
+        # ditto keeps the bundle's signature and permissions, which a plain zip can lose.
+        ditto -c -k --keepParent "$app" "$upload"
+        echo "Sending Pail to Apple to notarize; this usually takes a few minutes."
+        xcrun notarytool submit "$upload" --keychain-profile "$notary" --wait --timeout 1h --output-format json > "$result" || true
+        status=$(plutil -extract status raw -o - "$result" 2> /dev/null || true)
+        if [ "$status" != Accepted ]; then
+            cat "$result" >&2
+            submission=$(plutil -extract id raw -o - "$result" 2> /dev/null || true)
+            if [ -n "$submission" ]; then
+                xcrun notarytool log "$submission" --keychain-profile "$notary" >&2 || true
+            fi
+            echo "Apple didn't notarize Pail (${status:-no answer})." >&2
+            exit 1
+        fi
+        rm -f "$upload"
+        # Attaches Apple's ticket to the app, so Gatekeeper needn't ask Apple when it first opens.
+        xcrun stapler staple -q "$app"
+        xcrun stapler validate -q "$app"
+        if ! spctl --assess --type execute "$app" 2> /dev/null; then
+            spctl --assess --type execute -vv "$app" >&2 || true
+            echo "Gatekeeper doesn't accept $app." >&2
+            exit 1
+        fi
+
+        zip=Pail-$version-macos-$arch.zip
+        rm -f "target/release/$zip"
+        (cd target/release && ditto -c -k --keepParent Pail.app "$zip")
+        echo "Built $app (macOS $minos or later, $arch), signed by $identity and notarized, and target/release/$zip"
+        # For the Homebrew cask, Casks/pail.rb in github.com/ryanmercadante/homebrew-tap.
+        echo "sha256 $(shasum -a 256 "target/release/$zip" | cut -d ' ' -f 1)"
+        ;;
+    local)
+        rm -f target/release/Pail-*-macos-*.zip
+        echo "Built $app (macOS $minos or later, $arch), signed ad hoc for this Mac and not notarized, so no zip."
+        ;;
+    debug)
+        echo "Built $app. Open it from Finder, or: open $app"
+        ;;
+esac

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Publishes the version in Cargo.toml, after `cargo release <level> --execute` has tagged and
 # pushed it (see release.toml):
-#   1. builds the release app and its zip with package.sh
+#   1. builds the release app and its zip with package.sh, signed and notarized
 #   2. creates the GitHub Release vX.Y.Z with the zip, and checks GitHub serves the same bytes
 #   3. points the Homebrew cask at it, and commits and pushes the tap
 #
@@ -60,9 +60,7 @@ Install with Homebrew, which installs \`sbx\` too:
 brew install --cask ryanmercadante/tap/pail
 \`\`\`
 
-or unzip \`$zip\` and move \`Pail.app\` to Applications. It runs on macOS 11 or later, on Apple silicon and Intel.
-
-Pail isn't notarized yet, so macOS blocks it the first time it opens. Open **System Settings → Privacy & Security** and choose **Open Anyway**.
+or unzip \`$zip\` and move \`Pail.app\` to Applications. It runs on macOS 11 or later, on Apple silicon and Intel, and it's signed and notarized by Apple.
 
 ## Changes
 
