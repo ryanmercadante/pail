@@ -40,6 +40,7 @@ fn offline() -> Backend {
         find_rex: || None,
         close_rex_session: |_, _| Ok(()),
         prefs: Prefs::memory,
+        documents: Documents::default,
     }
 }
 

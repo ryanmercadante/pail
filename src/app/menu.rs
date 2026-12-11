@@ -13,6 +13,9 @@ pub(super) struct Enabled {
     pub stop: bool,
     pub remove: bool,
     pub refresh: bool,
+    /// Help's documents, which only the app carries.
+    pub license: bool,
+    pub notices: bool,
 }
 
 /// What can act now. Nothing that changes a sandbox acts behind a dialog, or before sbx is found.
@@ -30,12 +33,15 @@ pub(super) fn enabled(s: &State) -> Enabled {
         stop: sandbox.is_some_and(|sb| sb.status == "running" && !stopping(sb)),
         remove: sandbox.is_some_and(|sb| sb.status == "stopped" && !stopping(sb)),
         refresh: !matches!(s.cli, Cli::Checking),
+        license: s.documents.license.is_some(),
+        notices: s.documents.notices.is_some(),
     }
 }
 
 /// The menu bar's items, greyed out as `on` says.
-pub(super) fn items(on: Enabled) -> [MenuItem<State>; 6] {
+pub(super) fn items(on: Enabled) -> [MenuItem<State>; 9] {
     [
+        MenuItem::about("About Pail", show_about),
         MenuItem::new("New Sandbox…", new_sandbox).id("new-sandbox").menu("File").enabled(on.new_sandbox)
             .key_equivalent(shortcuts::parse(shortcuts::NEW_SANDBOX)),
         MenuItem::new("Settings…", open_settings).id("settings").enabled(on.settings)
@@ -47,6 +53,8 @@ pub(super) fn items(on: Enabled) -> [MenuItem<State>; 6] {
         MenuItem::new("Remove Sandbox…", ask_remove).id("remove-sandbox").menu("File").enabled(on.remove),
         MenuItem::new("Refresh", |s, _| refresh(s)).id("refresh").menu("View").enabled(on.refresh)
             .key_equivalent(shortcuts::parse(shortcuts::REFRESH)),
+        MenuItem::new("Pail License", open_license).id("license").menu("Help").enabled(on.license),
+        MenuItem::new("Third-Party Notices", open_notices).id("notices").menu("Help").enabled(on.notices),
     ]
 }
 

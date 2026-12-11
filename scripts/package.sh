@@ -37,7 +37,8 @@ app=target/$profile/Pail.app
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin" "$app/Contents/MacOS/Pail"
-cp LICENSE "$app/Contents/Resources/LICENSE"
+# .txt, so macOS knows what opens them from Help.
+cp LICENSE "$app/Contents/Resources/LICENSE.txt"
 if [ "$profile" = release ]; then
     notices=$app/Contents/Resources/THIRD_PARTY_NOTICES.txt
     cargo about generate --locked -c scripts/notices/about.toml scripts/notices/about.hbs -o "$notices"

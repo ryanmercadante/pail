@@ -12,11 +12,11 @@ fn shown(rt: &mut Runtime<State>) -> Enabled {
 
 /// Enabled with only the sandbox items given on, besides New Sandbox, Settings and Refresh.
 fn listed(open: bool, stop: bool, remove: bool) -> Enabled {
-    Enabled { new_sandbox: true, settings: true, open, stop, remove, refresh: true }
+    Enabled { new_sandbox: true, settings: true, open, stop, remove, refresh: true, ..ALL_OFF }
 }
 
 const BEHIND_A_DIALOG: Enabled = Enabled { refresh: true, ..ALL_OFF };
-const ALL_OFF: Enabled = Enabled { new_sandbox: false, settings: false, open: false, stop: false, remove: false, refresh: false };
+const ALL_OFF: Enabled = Enabled { new_sandbox: false, settings: false, open: false, stop: false, remove: false, refresh: false, license: false, notices: false };
 
 #[test]
 fn the_menu_bar_greys_out_what_cant_act_now() {
@@ -66,4 +66,19 @@ fn open_stays_greyed_out_through_its_cooldown() {
     wait_until(&mut rt, |s| s.opening_until.is_none());
     assert!(shown(&mut rt).open, "and comes back after it");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn help_opens_the_documents_the_app_carries() {
+    // As the debug app: the license, but no notices.
+    fn documents() -> Documents { Documents { license: Some("/Applications/Pail.app/Contents/Resources/LICENSE.txt".into()), notices: None } }
+    let mut rt = launch_with((900.0, 600.0), Backend { documents, ..offline() });
+    wait_until(&mut rt, loaded);
+    let on = shown(&mut rt);
+    assert!(on.license && !on.notices);
+    rt.update(open_notices);
+    rt.update(open_license);
+    rt.frame(1.0 / 60.0);
+    let opened: Vec<_> = rt.take_path_requests().into_iter().map(|r| (r.action, r.path)).collect();
+    assert_eq!(opened, [(rune::PathAction::Open, documents().license.unwrap())]);
 }

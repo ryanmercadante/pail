@@ -2,6 +2,7 @@
 //! file here holds one area's handlers; they share [`State`], which lives here so all of them can
 //! reach its fields. `ui` draws, and `cli` runs `sbx`, `rex` and Terminal.
 
+mod about;
 mod account;
 mod actions;
 mod create;
@@ -19,7 +20,7 @@ use std::path::{Path, PathBuf};
 
 use rune::machine::{Attempt, Seq};
 use rune::prefs::Prefs;
-use rune::{AppHandle, AppSpec, Chrome, Cx, El, FileDialogOptions, Icon, Key, KeyEvent, MenuItem, Mods, TextEdit, Tx, WakeKey, col, row, text};
+use rune::{AboutPanel, AppHandle, AppSpec, Chrome, Cx, El, FileDialogOptions, Icon, Key, KeyEvent, MenuItem, Mods, TextEdit, Tx, WakeKey, col, row, text};
 use rune_kit::shell::{PaneState, Sidebar, SidebarRow, SplitView};
 use rune_kit::{IconButton, IconButtonVariant, Kit};
 
@@ -33,6 +34,7 @@ use rex::Rex;
 use sbx::Cli;
 use settings::{OpenIn, Page, Scheme};
 
+use about::*;
 use account::*;
 use actions::*;
 use create::*;
@@ -65,6 +67,8 @@ struct Backend {
     close_rex_session: fn(&Path, &str) -> Result<(), String>,
     /// Where settings are kept.
     prefs: fn() -> Prefs,
+    /// The license and notices the app carries.
+    documents: fn() -> Documents,
 }
 
 const SBX: Backend = Backend {
@@ -79,6 +83,7 @@ const SBX: Backend = Backend {
     find_rex: rex::find,
     close_rex_session: rex::close_if_empty,
     prefs: || Prefs::open(settings::PREFS_ID),
+    documents: Documents::find,
 };
 
 struct State {
@@ -141,6 +146,8 @@ struct State {
     handle: AppHandle<State>,
     /// What the menu bar last showed enabled, so it's only replaced when that changes.
     menu: Cell<Option<menu::Enabled>>,
+    /// The license and notices Help opens.
+    documents: Documents,
 }
 
 /// The dialog over the window. There's only ever one, so one can't open over another, and each
@@ -278,6 +285,7 @@ fn app_with(backend: Backend) -> rune::App<State> {
             backend,
             handle,
             menu: Cell::new(None),
+            documents: (backend.documents)(),
         }
     })
     // The first check starts once the window is up, so launch never waits on it.
