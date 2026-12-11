@@ -43,6 +43,17 @@ scripts/package.sh --debug  # a debug app in target/debug, for trying changes
 
 rustup installs the pinned toolchain and both macOS targets from `rust-toolchain.toml`.
 
+## Releasing
+
+With [cargo-release](https://github.com/crate-ci/cargo-release) and [gh](https://cli.github.com):
+
+```sh
+cargo release patch --execute   # or minor, major: tests, bumps, commits, tags and pushes
+scripts/release.sh              # builds, publishes the GitHub Release, updates the Homebrew cask
+```
+
+`release.toml` and the top of `scripts/release.sh` say what each step does and checks.
+
 ## License
 
 MIT. See [LICENSE](LICENSE). The release app carries the licenses of everything compiled into it
