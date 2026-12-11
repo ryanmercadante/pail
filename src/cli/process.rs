@@ -9,8 +9,15 @@ use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use zeroize::Zeroizing;
+
 /// How much of a failed command's output Pail shows: the end, where the error usually is.
 pub const FAILURE_LINES: usize = 12;
+
+/// The most Pail keeps of what a command writes to each of its outputs: far more than `sbx ls`
+/// prints for hundreds of sandboxes, and little enough that a command printing without end can't
+/// run Pail out of memory. Past it, only the latest bytes are kept, where an error usually is.
+pub const MAX_OUTPUT: usize = 4 << 20;
 
 /// Runs `program` with each argument passed as is, never through a shell, so spaces and
 /// punctuation in names and paths need no quoting. It gets no input, and one that hasn't
@@ -20,8 +27,11 @@ pub fn output<A: AsRef<OsStr>>(program: &Path, args: &[A], timeout: Duration) ->
 }
 
 /// [`output`], with `input` written to the command's standard input, so a secret never appears
-/// among its arguments, where other processes could read it.
-pub fn output_with<A: AsRef<OsStr>>(program: &Path, args: &[A], input: Option<Vec<u8>>, timeout: Duration) -> io::Result<Output> {
+/// among its arguments, where other processes could read it. The input is wiped once written.
+///
+/// Fails when the command's standard output is more than [`MAX_OUTPUT`], as cut short it can't
+/// be read; its error output just keeps its end.
+pub fn output_with<A: AsRef<OsStr>>(program: &Path, args: &[A], input: Option<Zeroizing<Vec<u8>>>, timeout: Duration) -> io::Result<Output> {
     let stdin = if input.is_some() { Stdio::piped() } else { Stdio::null() };
     let mut child = Command::new(program).args(args)
         .stdin(stdin).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
@@ -48,7 +58,11 @@ pub fn output_with<A: AsRef<OsStr>>(program: &Path, args: &[A], input: Option<Ve
     // What the command wrote is in the pipes by now, so the readers get a moment for it, not until
     // the pipes close.
     let until = Instant::now() + AFTER_EXIT;
-    Ok(Output { status, stdout: stdout.take(until), stderr: stderr.take(until) })
+    let ((stdout, cut), (stderr, _)) = (stdout.take(until), stderr.take(until));
+    if cut {
+        return Err(io::Error::other(format!("{} printed more than {} MB, more than Pail reads.", described(program, args), MAX_OUTPUT >> 20)));
+    }
+    Ok(Output { status, stdout, stderr })
 }
 
 /// How long the pipes' readers get, once the command has exited, to read what it left in them.
@@ -63,39 +77,75 @@ fn described<A: AsRef<OsStr>>(program: &Path, args: &[A]) -> String {
     }
 }
 
-/// A pipe read on a thread of its own, keeping what's arrived so far.
+/// A pipe read on a thread of its own, keeping the latest [`MAX_OUTPUT`] bytes that have arrived.
 struct Drain {
-    bytes: Arc<Mutex<Vec<u8>>>,
+    kept: Arc<Mutex<Kept>>,
     /// Hangs up when the pipe has closed.
     closed: Receiver<()>,
 }
 
+/// What a pipe has said so far, and whether some of it was let go.
+#[derive(Default)]
+struct Kept {
+    bytes: Vec<u8>,
+    cut: bool,
+}
+
+impl Kept {
+    /// Adds `chunk`, letting go of the oldest bytes past twice the limit, so it's cut in big steps
+    /// rather than on every read.
+    fn add(&mut self, chunk: &[u8], max: usize) {
+        self.bytes.extend_from_slice(chunk);
+        if self.bytes.len() > 2 * max { self.trim(max) }
+    }
+
+    fn trim(&mut self, max: usize) {
+        if let Some(over) = self.bytes.len().checked_sub(max).filter(|&n| n > 0) {
+            self.bytes.drain(..over);
+            self.cut = true;
+        }
+    }
+}
+
 impl Drain {
-    /// What was read by the time the pipe closed, or by `until` if it's still open then.
-    fn take(self, until: Instant) -> Vec<u8> {
+    /// What was read by the time the pipe closed, or by `until` if it's still open then, and
+    /// whether it was more than [`MAX_OUTPUT`], of which this is the end.
+    fn take(self, until: Instant) -> (Vec<u8>, bool) {
         let _ = self.closed.recv_timeout(until.saturating_duration_since(Instant::now()));
-        std::mem::take(&mut *self.bytes.lock().unwrap_or_else(|e| e.into_inner()))
+        let mut kept = std::mem::take(&mut *self.kept.lock().unwrap_or_else(|e| e.into_inner()));
+        kept.trim(MAX_OUTPUT);
+        (kept.bytes, kept.cut)
     }
 }
 
 fn drain(pipe: Option<impl Read + Send + 'static>) -> Drain {
-    let (bytes, (done, closed)) = (Arc::new(Mutex::new(Vec::new())), mpsc::channel::<()>());
+    let (kept, (done, closed)) = (Arc::new(Mutex::new(Kept::default())), mpsc::channel::<()>());
     if let Some(mut pipe) = pipe {
-        let bytes = bytes.clone();
+        let kept = kept.clone();
         std::thread::spawn(move || {
             let _done = done;
             let mut chunk = [0; 8192];
+            // Reads to the end even past the limit, so the command never blocks on a full pipe.
             loop {
                 match pipe.read(&mut chunk) {
                     Ok(0) => break,
-                    Ok(n) => bytes.lock().unwrap_or_else(|e| e.into_inner()).extend_from_slice(&chunk[..n]),
+                    Ok(n) => kept.lock().unwrap_or_else(|e| e.into_inner()).add(&chunk[..n], MAX_OUTPUT),
                     Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
                     Err(_) => break,
                 }
             }
         });
     }
-    Drain { bytes, closed }
+    Drain { kept, closed }
+}
+
+/// Why a command couldn't be run or read. A timeout or too much output says so on its own, naming
+/// the command; anything else is from starting it.
+pub fn not_run(program: &Path, e: io::Error) -> String {
+    match e.kind() {
+        io::ErrorKind::TimedOut | io::ErrorKind::Other => e.to_string(),
+        _ => format!("Couldn't run {}: {e}", program.display()),
+    }
 }
 
 /// What a failed command said, preferring its error output, cut to its last few lines.
@@ -138,6 +188,31 @@ mod tests {
         assert_eq!(String::from_utf8(out.stdout).unwrap(), "[{\"name\":\"a\"}]\n");
         assert!(started.elapsed() < Duration::from_secs(2), "didn't wait for the daemon: {:?}", started.elapsed());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn output_past_the_limit_fails_and_error_output_keeps_its_end() {
+        let bytes = MAX_OUTPUT * 3;
+        let (dir, chatty) = script("chatty", &format!("#!/bin/sh\nhead -c {bytes} /dev/zero | tr '\\0' x\necho done\n"));
+        let e = output(&chatty, &["ls"], Duration::from_secs(30)).unwrap_err();
+        assert_eq!(e.to_string(), format!("tool ls printed more than {} MB, more than Pail reads.", MAX_OUTPUT >> 20));
+        let (dir2, loud) = script("loud", &format!("#!/bin/sh\nhead -c {bytes} /dev/zero | tr '\\0' x >&2\necho >&2\necho 'error: the end' >&2\nexit 1\n"));
+        let out = output(&loud, &[] as &[&str], Duration::from_secs(30)).unwrap();
+        assert_eq!(out.stderr.len(), MAX_OUTPUT);
+        assert!(out.stderr.ends_with(b"x\nerror: the end\n"));
+        assert_eq!(failure(&loud, &out).lines().last(), Some("error: the end"));
+        let _ = (std::fs::remove_dir_all(&dir), std::fs::remove_dir_all(&dir2));
+    }
+
+    #[test]
+    fn keeps_the_latest_bytes_in_big_steps() {
+        let mut kept = Kept::default();
+        kept.add(b"abcd", 2);
+        assert_eq!((kept.bytes.as_slice(), kept.cut), (&b"abcd"[..], false), "up to twice the limit is kept for now");
+        kept.add(b"e", 2);
+        assert_eq!((kept.bytes.as_slice(), kept.cut), (&b"de"[..], true));
+        kept.trim(2);
+        assert_eq!(kept.bytes, b"de");
     }
 
     #[test]

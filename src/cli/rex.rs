@@ -153,10 +153,7 @@ fn call<A: AsRef<OsStr>>(rex: &Path, args: &[A], timeout: Duration) -> Result<Ve
     match process::output(rex, args, timeout) {
         Ok(out) if out.status.success() => Ok(out.stdout),
         Ok(out) => Err(process::failure(rex, &out)),
-        Err(e) => Err(match e.kind() {
-            std::io::ErrorKind::TimedOut => e.to_string(),
-            _ => format!("Couldn't run {}: {e}", rex.display()),
-        }),
+        Err(e) => Err(process::not_run(rex, e)),
     }
 }
 

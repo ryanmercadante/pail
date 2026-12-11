@@ -8,8 +8,9 @@ use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::time::Duration;
 
-use crate::cli::process::{self, last_lines};
+use crate::cli::process::{self, last_lines, not_run};
 use crate::sandbox::Sandbox;
+use zeroize::{Zeroize, Zeroizing};
 
 /// The only supported install on macOS: `brew trust docker/tap`, then `brew install docker/tap/sbx`.
 pub const INSTALL_DOCS: &str = "https://docs.docker.com/ai/sandboxes/install/";
@@ -190,16 +191,24 @@ fn openai_account_with(sbx: &Path, timeout: Duration) -> Result<Option<String>, 
 }
 
 /// Saves `key` as the OpenAI API key for every sandbox, replacing any account already there. The
-/// key goes to sbx on its standard input, never among its arguments.
+/// key goes to sbx on its standard input, never among its arguments, and its copy is wiped once
+/// written.
 pub fn save_openai_key(sbx: &Path, key: &str) -> Result<(), String> {
     save_openai_key_with(sbx, key, TIMEOUT)
 }
 
+/// What a failed save says, in place of what sbx printed, which could repeat the key.
+pub const KEY_NOT_SAVED: &str = "sbx didn't save the key. Check that it's an OpenAI API key, then try again.";
+
 fn save_openai_key_with(sbx: &Path, key: &str, timeout: Duration) -> Result<(), String> {
     let args: [&OsStr; 5] = ["--no-input".as_ref(), "secret".as_ref(), "set".as_ref(), "openai".as_ref(), "--force".as_ref()];
-    match process::output_with(sbx, &args, Some(key.as_bytes().to_vec()), timeout) {
-        Ok(out) if out.status.success() => Ok(()),
-        Ok(out) => Err(failure(&out)),
+    match process::output_with(sbx, &args, Some(Zeroizing::new(key.as_bytes().to_vec())), timeout) {
+        Ok(mut out) => {
+            // Whatever sbx printed is wiped unread.
+            out.stdout.zeroize();
+            out.stderr.zeroize();
+            if out.status.success() { Ok(()) } else { Err(format!("{KEY_NOT_SAVED} ({})", out.status)) }
+        }
         Err(e) => Err(not_run(sbx, e)),
     }
 }
@@ -213,12 +222,6 @@ pub fn remove_openai_account(sbx: &Path) -> Result<(), String> {
     }
 }
 
-fn not_run(sbx: &Path, e: io::Error) -> String {
-    match e.kind() {
-        io::ErrorKind::TimedOut => e.to_string(),
-        _ => format!("Couldn't run {}: {e}", sbx.display()),
-    }
-}
 
 fn not_understood(command: &str, stdout: &[u8], why: Option<serde_json::Error>) -> String {
     let why = why.map(|e| format!(" ({e})")).unwrap_or_default();
@@ -474,8 +477,11 @@ mod tests {
         let sbx = d.file("bin dir", "sbx", &script, 0o755);
         assert_eq!(save_openai_key_with(&sbx, "sk-test 123", TIMEOUT), Ok(()));
         assert_eq!(std::fs::read_to_string(&got).unwrap(), "--no-input secret set openai --force \nsk-test 123");
-        let refused = d.file("refused", "sbx", "#!/bin/sh\ncat >/dev/null\necho 'error: invalid key' >&2\nexit 1\n", 0o755);
-        assert_eq!(save_openai_key_with(&refused, "x", TIMEOUT), Err("error: invalid key".into()));
+        // sbx repeating the key it was given, as an error might: Pail says only that it failed.
+        let refused = d.file("refused", "sbx", "#!/bin/sh\nkey=$(cat)\necho \"error: invalid key $key\" >&2\necho \"$key\"\nexit 1\n", 0o755);
+        let said = save_openai_key_with(&refused, "sk-secret-123", TIMEOUT).unwrap_err();
+        assert_eq!(said, format!("{KEY_NOT_SAVED} (exit status: 1)"));
+        assert!(!said.contains("sk-secret"));
     }
 
     #[test]

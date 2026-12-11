@@ -2212,6 +2212,7 @@ dependencies = [
  "rune-kit",
  "serde",
  "serde_json",
+ "zeroize",
 ]
 
 [[package]]

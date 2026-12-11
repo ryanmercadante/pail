@@ -35,10 +35,11 @@ pub(super) fn cancel_key(s: &mut State) {
     s.key_entry = None;
 }
 
-/// Save: hands the typed key to sbx and forgets it.
+/// Save: hands the typed key to sbx and forgets it. The field wipes its text as it goes, and
+/// Pail's copy is wiped once sbx has it.
 pub(super) fn save_key(s: &mut State, _: &mut Tx) {
     let Cli::Ready { path, .. } = &s.cli else { return };
-    let key = s.key_entry.as_ref().map(|k| k.text.trim().to_owned()).unwrap_or_default();
+    let key = zeroize::Zeroizing::new(s.key_entry.as_ref().map(|k| k.text.trim().to_owned()).unwrap_or_default());
     if key.is_empty() || s.account_busy { return }
     let (save, path) = (s.backend.save_key, path.clone());
     s.key_entry = None;
