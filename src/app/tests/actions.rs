@@ -1,6 +1,7 @@
 //! Opening, stopping and removing a sandbox.
 
 use super::*;
+use std::sync::atomic::AtomicBool;
 
 #[test]
 fn open_in_terminal_runs_sbx_for_the_selected_sandbox() {
@@ -528,6 +529,51 @@ fn remove_asks_for_the_name_then_removes_only_that_sandbox() {
         "only that one"
     );
     assert_eq!(rt.state.selected, None);
+}
+
+/// The dialog opened for a stopped sandbox, but it started since, from a terminal, say. Remove
+/// doesn't remove it running.
+#[test]
+fn remove_leaves_a_sandbox_that_started_since_the_dialog_opened() {
+    static STARTED: AtomicBool = AtomicBool::new(false);
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    fn remove(_: &Path, _: &str) -> Result<(), String> {
+        CALLS.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+    fn list(_: &Path) -> Result<Vec<Sandbox>, String> {
+        let mut list = samples();
+        if STARTED.load(Ordering::SeqCst) {
+            for sb in list.iter_mut().filter(|sb| sb.name == "codex-pail") {
+                sb.status = "running".into();
+            }
+        }
+        Ok(list)
+    }
+    let mut rt = launch_with(
+        (900.0, 600.0),
+        Backend {
+            list,
+            remove,
+            ..offline()
+        },
+    );
+    wait_until(&mut rt, loaded);
+    ask_to_remove(&mut rt, "codex-pail");
+    rt.paste("codex-pail");
+    settle(&mut rt);
+    STARTED.store(true, Ordering::SeqCst);
+    click(&mut rt, "remove-confirm");
+    wait_until(&mut rt, |s| {
+        s.removal().is_some_and(|r| !r.removing) && !s.listing
+    });
+    settle(&mut rt);
+    assert_eq!(CALLS.load(Ordering::SeqCst), 0, "sbx rm never ran");
+    assert_eq!(
+        rt.state.removal().and_then(|r| r.error.as_deref()),
+        Some("codex-pail is running now. Stop it first, then remove it.")
+    );
+    assert!(rt.find("remove-error").is_some(), "the dialog says why");
 }
 
 #[test]

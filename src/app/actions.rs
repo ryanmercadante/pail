@@ -175,13 +175,13 @@ pub(super) fn cancel_remove(s: &mut State) {
     }
 }
 
-/// Remove, once the sandbox's name is typed: runs `sbx rm` for it. Pressing again while it runs
-/// does nothing.
+/// Remove, once the sandbox's name is typed: runs `sbx rm` for it, if it's still stopped. Pressing
+/// again while it runs does nothing.
 pub(super) fn remove_sandbox(s: &mut State, _: &mut Tx) {
     let Cli::Ready { path, .. } = &s.cli else {
         return;
     };
-    let (remove, path) = (s.backend.remove, path.clone());
+    let (list, remove, path) = (s.backend.list, s.backend.remove, path.clone());
     let Some(removal) = s.removal_mut().filter(|r| r.confirmed()) else {
         return;
     };
@@ -192,7 +192,7 @@ pub(super) fn remove_sandbox(s: &mut State, _: &mut Tx) {
         s,
         "sbx rm",
         move || {
-            let removed = remove(&path, &name);
+            let removed = still_stopped(list(&path), &name).and_then(|()| remove(&path, &name));
             (name, removed)
         },
         removed,
@@ -200,6 +200,19 @@ pub(super) fn remove_sandbox(s: &mut State, _: &mut Tx) {
     {
         removal.removing = false;
         removal.error = Some(message);
+    }
+}
+
+/// Whether the sandbox named `name` is stopped, as sbx lists it just before `sbx rm`. The dialog
+/// opened for a stopped one, but it can start since, from a terminal or a slow Open, and `sbx rm
+/// --force` would remove it running. One sbx no longer lists is left for `sbx rm` to say so.
+fn still_stopped(listed: Result<Vec<Sandbox>, String>, name: &str) -> Result<(), String> {
+    match listed?.into_iter().find(|sb| sb.name == name) {
+        Some(sb) if sb.status != "stopped" => Err(format!(
+            "{name} is {} now. Stop it first, then remove it.",
+            sb.status
+        )),
+        _ => Ok(()),
     }
 }
 
