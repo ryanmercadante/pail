@@ -116,7 +116,7 @@ fn appearance_picks_light_or_dark_and_keeps_it() {
     // The chosen card has the focus colour's border, in the colours now showing (macOS is
     // dark in these tests).
     let checked = |rt: &Runtime<State>| {
-        let focus = Kit::neutral(rt.state.scheme.dark(true)).c.border_focus;
+        let focus = harbor::kit(rt.state.scheme.dark(true)).c.border_focus;
         rt.elements()
             .into_iter()
             .filter(|e| {

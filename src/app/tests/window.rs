@@ -65,8 +65,8 @@ fn a_long_sandbox_name_truncates_while_its_status_stays_whole() {
         ),
     ] {
         assert!(
-            name[0] + name[2] <= status[0],
-            "the name ends before the status starts"
+            name[1] + name[3] <= status[1] && name[0] + name[2] <= sidebar_max,
+            "name fits on its own line above status"
         );
         assert!(
             status[0] + status[2] <= sidebar_max,
@@ -177,4 +177,43 @@ fn a_sidebar_dragged_shut_comes_back_from_the_toggle_button() {
         "it reopens at the narrowest width it was dragged to"
     );
     assert_layout(&rt, (900.0, 600.0));
+}
+
+#[test]
+fn search_filters_agents_and_folders_and_keeps_actions_on_visible_rows() {
+    let mut rt = runtime((900.0, 600.0));
+    click(&mut rt, "sandbox-search");
+    rt.paste("CODEX");
+    settle(&mut rt);
+    assert_eq!(visible(&rt.state).count(), 3);
+    assert!(rt.find("claude-api-server").is_none());
+    press(&mut rt, Key::Down);
+    assert_shows(&rt, &samples()[1]);
+    press(&mut rt, Key::Escape);
+    assert!(rt.state.search.text.is_empty());
+    assert_shows(&rt, &samples()[1]);
+    click(&mut rt, "sandbox-search");
+    rt.paste("shared-protos");
+    settle(&mut rt);
+    assert_shows(&rt, &samples()[2]);
+    rt.paste("zzz");
+    settle(&mut rt);
+    assert!(rt.find("search-empty").is_some());
+    assert!(selected(&rt.state).is_none());
+    assert!(!menu::enabled(&rt.state).open);
+    rt.update(|s, _| refresh(s));
+    wait_until(&mut rt, |s| !s.listing);
+    assert!(selected(&rt.state).is_none());
+}
+
+#[test]
+fn pressing_return_in_search_opens_the_matching_sandbox() {
+    let mut rt = runtime((900.0, 600.0));
+    let dir = scripts_dir(&mut rt, "search");
+    click(&mut rt, "sandbox-search");
+    rt.paste("pail");
+    settle(&mut rt);
+    press(&mut rt, Key::Enter);
+    assert_eq!(opened_paths(&mut rt), [dir.join("codex-pail.command")]);
+    let _ = std::fs::remove_dir_all(dir);
 }

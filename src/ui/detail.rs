@@ -2,11 +2,11 @@
 //! and the buttons that open its agent, or a shell beside it, in Terminal or Rex, and stop it.
 
 use crate::agent::Agent;
-use rune::{El, TextStyle, Tx, col, row, text};
-use rune_kit::{Button, ButtonVariant, Kit};
+use rune::{El, Tx, col, row, text};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 
 use crate::sandbox::Sandbox;
-use crate::ui::status;
+use crate::ui::{harbor, status};
 
 /// Open in Terminal for the card's sandbox: whether it's just been pressed, why it last failed,
 /// and what it does.
@@ -31,13 +31,11 @@ pub struct Stop<S> {
     pub remove: fn(&mut S, &mut Tx),
 }
 
-/// The narrowest the name gets beside the buttons before they go under it.
-const TITLE_MIN: f32 = 220.0;
-
 /// `sections` go under the sandbox's fields: its Ports, from [`crate::ui::ports`], and Blocked
 /// hosts, from [`crate::ui::blocked`].
 pub fn view<S: 'static>(
     sandbox: Option<&Sandbox>,
+    width: f32,
     k: &Kit,
     open: Open<S>,
     stop: Stop<S>,
@@ -51,36 +49,88 @@ pub fn view<S: 'static>(
                 .color(k.c.text_faint),
         );
     };
-    let title = TextStyle {
-        size: 18.0,
-        ..k.ty.ui_medium
-    };
-    let field = |key: &str, label: &str, value: &str, ink| {
+    let agent = Agent::from_id(&s.agent).map_or(s.agent.as_str(), |a| a.label());
+    let folders = s.folders();
+    let workspace = folders.first().map_or("No workspace", String::as_str);
+    // Save space for the lighthouse when the name and up to two lines of path fit.
+    let available = width - 92.0;
+    let illustrated = width >= 540.0
+        && (s.name.chars().count() as f32 * 15.0).max(workspace.chars().count() as f32 * 8.0 / 2.0)
+            <= available - 205.0;
+    let title = harbor::heading(k, if illustrated { 27.0 } else { 22.0 });
+    let header = harbor::banner(k, illustrated).child(
         col()
-            .key(key)
-            .gap(2.0)
+            .w_full()
+            .gap(7.0)
+            .px(20.0)
+            .py(18.0)
+            .pr(if illustrated { 192.0 } else { 20.0 })
             .child(
-                text(label.to_owned())
-                    .font(k.ty.small)
-                    .color(k.c.text_faint),
+                row()
+                    .w_full()
+                    .center_y()
+                    .gap(10.0)
+                    .child(status::badge(
+                        if stop.stopping { "stopping" } else { &s.status },
+                        k,
+                    ))
+                    .child(text("/").font(k.ty.small).color(k.c.text_faint))
+                    .child(
+                        row().key("detail-agent").min_w(0.0).shrink().child(
+                            text(agent.to_owned())
+                                .key("value")
+                                .font(k.ty.small_medium)
+                                .color(k.c.text_muted)
+                                .wrap()
+                                .shrink(),
+                        ),
+                    ),
             )
             .child(
-                text(value.to_owned())
-                    .key("value")
-                    .font(k.ty.ui)
-                    .color(ink)
+                text(s.name.clone())
+                    .key("detail-name")
+                    .font(title)
+                    .color(k.c.text_base)
+                    .selectable(true)
                     .wrap(),
             )
-    };
-    let ink = if s.workspace_missing {
-        k.c.warning.fg
+            .child(
+                col().key("detail-workspace").w_full().child(
+                    text(workspace.to_owned())
+                        .key("value")
+                        .font(k.ty.mono)
+                        .color(if s.workspace_missing {
+                            k.c.warning.fg
+                        } else {
+                            k.c.text_muted
+                        })
+                        .selectable(true)
+                        .wrap(),
+                ),
+            ),
+    );
+    let extra = folders.iter().skip(1).enumerate().map(|(i, folder)| {
+        row()
+            .key(format!("detail-extra-{i}"))
+            .w_full()
+            .center_y()
+            .gap(8.0)
+            .child(harbor::folder(folder, k))
+            .child(
+                text(folder.clone())
+                    .key("value")
+                    .font(k.ty.mono)
+                    .color(k.c.text_muted)
+                    .selectable(true)
+                    .wrap()
+                    .grow(1.0)
+                    .min_w(0.0),
+            )
+    });
+    let size = if width >= 520.0 {
+        ControlSize::Large
     } else {
-        k.c.text_base
-    };
-    let workspaces = match s.folders().as_slice() {
-        [] => field("detail-workspace", "Workspace", "None", k.c.text_faint),
-        [one] => field("detail-workspace", "Workspace", one, ink),
-        many => field("detail-workspace", "Workspaces", &many.join("\n"), ink),
+        ControlSize::Regular
     };
     // A shell sandbox's Open is already a shell.
     let shell_button = (s.agent != Agent::Shell.id()).then(|| {
@@ -100,24 +150,40 @@ pub fn view<S: 'static>(
                 ))
                 .on_press_tx(open.shell)
         };
-        button.build(k).key("detail-shell")
+        button
+            .icon(&harbor::PROMPT)
+            .control_size(size)
+            .build(k)
+            .key("detail-shell")
     });
+    let action = if s.status == "stopped" {
+        "Start"
+    } else {
+        "Open"
+    };
     let button = if open.opening && !open.opening_shell {
         Button::new("Opening…").variant(ButtonVariant::Loading)
     } else if open.opening || stop.stopping {
-        Button::new(format!("Open in {}", open.app)).disabled(true)
+        Button::new(format!("{action} in {}", open.app)).disabled(true)
     } else if s.workspace_missing {
-        Button::new(format!("Open in {}", open.app))
+        Button::new(format!("{action} in {}", open.app))
             .disabled(true)
             .help("sbx won't open it until its workspace folder is back")
     } else {
-        Button::new(format!("Open in {}", open.app))
+        Button::new(format!("{action} in {}", open.app))
             .help(format!(
                 "Runs sbx run --name {} in {} (⌘O)",
                 s.name, open.app
             ))
             .on_press_tx(open.press)
     };
+    let mut primary = button.icon(&harbor::TERMINAL).control_size(size);
+    if !open.opening || open.opening_shell {
+        primary = primary.variant(ButtonVariant::Submit);
+    }
+    if width >= 540.0 {
+        primary = primary.trailing(text("⌘O").font(k.ty.small).color(k.c.submit_fg.alpha(0.8)));
+    }
     // Only a running sandbox has anything to stop, and only a stopped one can be removed.
     let stop_button = if stop.stopping {
         Some(
@@ -129,6 +195,8 @@ pub fn view<S: 'static>(
     } else if s.status == "running" {
         Some(
             Button::new("Stop")
+                .icon(&harbor::STOP)
+                .variant(ButtonVariant::GhostMuted)
                 .help(format!(
                     "Runs sbx stop {}, which ends its open sessions. Open starts it again.",
                     s.name
@@ -140,6 +208,8 @@ pub fn view<S: 'static>(
     } else if s.status == "stopped" {
         Some(
             Button::new("Remove…")
+                .icon(&harbor::TRASH)
+                .variant(ButtonVariant::GhostMuted)
                 .help(format!(
                     "Asks before running sbx rm {}. Its workspace files stay.",
                     s.name
@@ -154,40 +224,23 @@ pub fn view<S: 'static>(
     col()
         .key("detail-sandbox")
         .w_full()
-        .padding(24.0)
+        .padding(if width >= 500.0 { 24.0 } else { 16.0 })
         .gap(16.0)
-        .child(
-            // The buttons go under the name when the card's too narrow for both side by side.
-            row()
-                .w_full()
-                .gap(16.0)
-                .flex_wrap()
-                .child(
-                    col()
-                        .gap(6.0)
-                        .w(TITLE_MIN)
-                        .grow(1.0)
-                        .child(
-                            text(s.name.clone())
-                                .key("detail-name")
-                                .font(title)
-                                .color(k.c.text_base)
-                                .wrap(),
-                        )
-                        .child(row().child(status::badge(
-                            if stop.stopping { "stopping" } else { &s.status },
-                            k,
-                        ))),
-                )
-                .child(
-                    row()
-                        .gap(8.0)
-                        .children(stop_button)
-                        .children(shell_button)
-                        .child(button.build(k).key("detail-open")),
-                ),
-        )
+        .child(header)
         .children(s.workspace_missing.then(|| missing(k, &s.status)))
+        .children(extra)
+        .child(
+            row()
+                .key("detail-actions")
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .flex_wrap()
+                .child(primary.build(k).key("detail-open"))
+                .children(shell_button)
+                .child(rune::spacer())
+                .children(stop_button),
+        )
         .children(
             open.error
                 .map(|message| error(k, "detail-open-error", message)),
@@ -196,14 +249,6 @@ pub fn view<S: 'static>(
             stop.error
                 .map(|message| error(k, "detail-stop-error", message)),
         )
-        .child(workspaces)
-        .child(field(
-            "detail-agent",
-            "Agent",
-            // By name for the agents Pail offers, as sbx spells it for the rest.
-            Agent::from_id(&s.agent).map_or(s.agent.as_str(), |a| a.label()),
-            k.c.text_base,
-        ))
         .children(sections)
 }
 
@@ -218,7 +263,7 @@ fn missing(k: &Kit, status: &str) -> El {
     col().key("detail-workspace-missing").w_full().gap(4.0).padding(12.0).radius(6.0)
         .fill(k.c.warning.bg).border(1.0, k.c.warning.border)
         .child(text("Workspace folder is missing").key("title").font(k.ty.ui_medium).color(k.c.warning.fg))
-        .child(text(format!("It was moved, renamed or deleted, and sbx won't open this sandbox until it's back. Move it back to the path below and Pail will notice, or {remove}: your files stay wherever they are now."))
+        .child(text(format!("Move the folder back to its original path to open this sandbox. You can also {remove}. Your files stay on your Mac."))
             .font(k.ty.small).color(k.c.text_base).wrap())
 }
 

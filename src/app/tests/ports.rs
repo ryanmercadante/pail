@@ -80,6 +80,7 @@ fn ports_in(s: &State) -> bool {
 
 /// Types `port` in the Ports field.
 fn type_port(rt: &mut Runtime<State>, port: &str) {
+    click(rt, "add-port");
     click(rt, "detail-port-input");
     rt.paste(port);
     settle(rt);
@@ -94,7 +95,10 @@ fn publish_and_wait(rt: &mut Runtime<State>) {
 fn publishes_a_typed_port_at_the_same_mac_port_and_opens_it() {
     let (fake, backend) = fake_backend!(FAKE);
     let mut rt = with_ports(backend);
-    assert_eq!(text_of(&rt, "detail-ports-none").as_deref(), Some("None"));
+    assert_eq!(
+        text_of(&rt, "detail-ports-none").as_deref(),
+        Some("No published ports.")
+    );
 
     type_port(&mut rt, "3000");
     publish_and_wait(&mut rt);
@@ -108,7 +112,7 @@ fn publishes_a_typed_port_at_the_same_mac_port_and_opens_it() {
     );
     assert_eq!(
         text_of(&rt, "detail-port-0/what").as_deref(),
-        Some("→ port 3000 in the sandbox")
+        Some("→ 3000")
     );
     assert_eq!(
         rt.state.port_entry.text, "",
@@ -139,6 +143,11 @@ fn unpublishes_only_the_port_pressed() {
     assert!(rt.find("detail-port-1").is_some());
 
     click(&mut rt, "detail-port-unpublish-0");
+    assert!(fake.lock().unwrap().asked.is_empty());
+    click(&mut rt, "network-cancel");
+    assert!(rt.find("confirm-unpublish").is_none());
+    click(&mut rt, "detail-port-unpublish-0");
+    click(&mut rt, "confirm-unpublish");
     wait_until(&mut rt, |s| s.port_busy.is_none() && ports_in(s));
     assert_eq!(
         fake.lock().unwrap().asked,
@@ -164,7 +173,7 @@ fn a_stopped_sandbox_lists_its_ports_inactive_and_only_unpublishes() {
 
     assert_eq!(
         text_of(&rt, "detail-port-0/what").as_deref(),
-        Some("→ port 3000 in the sandbox · inactive until it starts")
+        Some("→ 3000 · inactive until it starts")
     );
     assert!(
         rt.find("detail-port-open-0").is_none(),
@@ -183,12 +192,16 @@ fn a_stopped_sandbox_lists_its_ports_inactive_and_only_unpublishes() {
     assert!(fake.lock().unwrap().asked.is_empty());
 
     click(&mut rt, "detail-port-unpublish-0");
+    click(&mut rt, "confirm-unpublish");
     wait_until(&mut rt, |s| s.port_busy.is_none() && ports_in(s));
     assert_eq!(
         fake.lock().unwrap().asked,
         ["unpublish codex-pail 127.0.0.1:3000:3000/tcp4"]
     );
-    assert_eq!(text_of(&rt, "detail-ports-none").as_deref(), Some("None"));
+    assert_eq!(
+        text_of(&rt, "detail-ports-none").as_deref(),
+        Some("No published ports.")
+    );
 }
 
 /// sbx can only unpublish a stopped sandbox's port with no Mac port by its sandbox port, which
@@ -217,8 +230,10 @@ fn a_port_with_no_mac_port_isnt_unpublished_with_others_of_its_sandbox_port() {
     assert!(fake.lock().unwrap().asked.is_empty(), "it'd take 4001 too");
 
     click(&mut rt, "detail-port-unpublish-1");
+    click(&mut rt, "confirm-unpublish");
     wait_until(&mut rt, |s| s.port_busy.is_none() && ports_in(s));
     click(&mut rt, "detail-port-unpublish-0");
+    click(&mut rt, "confirm-unpublish");
     wait_until(&mut rt, |s| s.port_busy.is_none() && ports_in(s));
     assert_eq!(
         fake.lock().unwrap().asked,
@@ -228,7 +243,10 @@ fn a_port_with_no_mac_port_isnt_unpublished_with_others_of_its_sandbox_port() {
         ],
         "alone, it goes"
     );
-    assert_eq!(text_of(&rt, "detail-ports-none").as_deref(), Some("None"));
+    assert_eq!(
+        text_of(&rt, "detail-ports-none").as_deref(),
+        Some("No published ports.")
+    );
 }
 
 /// Publishing starts a stopped sandbox, so it waits out a Stop under way rather than undo it.
@@ -242,6 +260,7 @@ fn no_publishing_while_the_sandbox_stops() {
     let (fake, backend) = fake_backend!(FAKE);
     let mut rt = with_ports(Backend { stop, ..backend });
     type_port(&mut rt, "3000");
+    click(&mut rt, "network-cancel");
 
     let hold = HOLD.lock().unwrap();
     click(&mut rt, "detail-stop");
@@ -286,6 +305,7 @@ fn says_when_whats_typed_isnt_a_port_or_sbx_refuses_it() {
         "kept, to fix and try again"
     );
 
+    click(&mut rt, "network-cancel");
     // Another sandbox starts afresh.
     click(&mut rt, "codex-pail");
     wait_until(&mut rt, ports_in);
@@ -309,7 +329,10 @@ fn each_sandbox_shows_its_own_ports() {
         "not the last sandbox's ports while its own are asked for"
     );
     wait_until(&mut rt, ports_in);
-    assert_eq!(text_of(&rt, "detail-ports-none").as_deref(), Some("None"));
+    assert_eq!(
+        text_of(&rt, "detail-ports-none").as_deref(),
+        Some("No published ports.")
+    );
 }
 
 /// A `sbx port ls` slower than the list's refresh still answers, rather than be replaced by each
@@ -346,4 +369,26 @@ fn a_slow_port_listing_answers_and_keeps_whats_typed() {
     wait_until(&mut rt, ports_in);
     assert!(rt.find("detail-port-0").is_some());
     assert_eq!(rt.state.port_entry.text, "3000", "what's typed stays");
+}
+
+#[test]
+fn publish_dismisses_if_a_refresh_replaces_or_stops_the_sandbox() {
+    let (fake, backend) = fake_backend!(FAKE);
+    let mut rt = with_ports(backend);
+    let mut list = samples();
+    for stop in [false, true] {
+        type_port(&mut rt, "443");
+        if stop {
+            list[0].status = "stopped".into()
+        } else {
+            list[0].created_at = "replacement".into()
+        }
+        rt.update(|s, _| {
+            listed(s, (s.listings.current(), Ok(list.clone())));
+        });
+        settle(&mut rt);
+        assert!(rt.find("detail-port-publish").is_none());
+        assert!(rt.state.port_entry.text.is_empty());
+        assert!(fake.lock().unwrap().asked.is_empty());
+    }
 }

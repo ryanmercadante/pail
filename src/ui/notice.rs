@@ -1,11 +1,12 @@
 //! The centred messages the detail card shows instead of a sandbox: a ring while something
 //! loads, or a title and explanation with an optional copyable block and buttons.
 
+use super::harbor;
 use rune::{El, ScrollSpec, TextStyle, col, row, text};
 use rune_kit::{Kit, Loader};
 
 /// The tallest a copyable block gets before it scrolls, so the buttons below it stay in the card.
-const CODE_MAX_H: f32 = 160.0;
+const CODE_MAX_H: f32 = 90.0;
 
 /// A ring and `label`, keyed `key` with the label at `key/title`.
 pub fn loading(k: &Kit, key: &str, label: &str) -> El {
@@ -28,6 +29,7 @@ pub fn loading(k: &Kit, key: &str, label: &str) -> El {
 /// Keyed `key`, with the title at `key/title` and the block at `key/code`. The block is
 /// selectable, so commands and errors can be copied.
 pub fn message(k: &Kit, key: &str, title: &str, body: &str, code: Option<&str>, actions: El) -> El {
+    let illustrated = code.is_none_or(|t| t.lines().count() <= 2 && t.len() < 140);
     let code = code.map(|t| {
         col()
             .w_full()
@@ -51,14 +53,23 @@ pub fn message(k: &Kit, key: &str, title: &str, body: &str, code: Option<&str>, 
         key,
         col()
             .w_full()
-            .gap(12.0)
+            .gap(14.0)
+            .children(illustrated.then(|| {
+                harbor::coast(k.dark)
+                    .w_full()
+                    .aspect_ratio(200.0 / 68.0)
+                    .radius(12.0)
+            }))
             .child(
                 text(title.to_owned())
                     .key("title")
-                    .font(TextStyle {
-                        size: 15.0,
-                        ..k.ty.ui_medium
-                    })
+                    .font(
+                        TextStyle {
+                            size: 22.0,
+                            ..k.ty.ui_medium
+                        }
+                        .lh(26.0),
+                    )
                     .color(k.c.text_base)
                     .wrap(),
             )
@@ -69,7 +80,14 @@ pub fn message(k: &Kit, key: &str, title: &str, body: &str, code: Option<&str>, 
                     .wrap(),
             )
             .children(code)
-            .child(row().gap(16.0).center_y().child(actions)),
+            .child(
+                row()
+                    .w_full()
+                    .flex_wrap()
+                    .gap(12.0)
+                    .center_y()
+                    .child(actions),
+            ),
     )
 }
 
@@ -77,7 +95,7 @@ fn centered(key: &str, content: El) -> El {
     row()
         .key(key)
         .w_full()
-        .h_full()
+        .min_h(300.0)
         .center()
         .padding(24.0)
         .child(col().w_full().max_w(420.0).child(content))

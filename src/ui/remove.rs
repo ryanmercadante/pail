@@ -54,7 +54,7 @@ pub fn dialog<S: 'static>(removal: &Removal, k: &Kit, layer: &mut Vec<El>, actio
     } = actions;
     let removing = removal.removing;
     let strong = text(removal.name.clone())
-        .font(k.ty.ui_medium)
+        .font(k.ty.mono)
         .color(k.c.text_base)
         .selectable(true)
         .wrap();
@@ -72,6 +72,7 @@ pub fn dialog<S: 'static>(removal: &Removal, k: &Kit, layer: &mut Vec<El>, actio
         .control(
             TextInput::new(&removal.typed)
                 .label("Sandbox name")
+                .height(36.0)
                 .width(None)
                 .read_only(removing)
                 .on_edit(move |s: &mut S| &mut access(s).expect("the dialog shows a removal").typed)
@@ -116,7 +117,6 @@ pub fn dialog<S: 'static>(removal: &Removal, k: &Kit, layer: &mut Vec<El>, actio
     };
     let footer = row()
         .w_full()
-        .padding(12.0)
         .gap(8.0)
         .center_y()
         .justify_end()
@@ -132,7 +132,7 @@ pub fn dialog<S: 'static>(removal: &Removal, k: &Kit, layer: &mut Vec<El>, actio
 
     Dialog::new("remove-dialog", "Remove Sandbox")
         .open(true)
-        .width(460.0)
+        .width(510.0)
         .fit()
         .close_disabled(removing)
         .on_close(cancel)

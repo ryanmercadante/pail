@@ -69,6 +69,7 @@ pub(super) fn checked(s: &mut State, (attempt, cli): (Attempt, Cli)) {
 /// closes its form now rather than wait for one.
 pub(super) fn start_list(s: &mut State) {
     let Cli::Ready { path, .. } = &s.cli else {
+        network::cancel(s);
         finish_create(s);
         return;
     };
@@ -100,7 +101,7 @@ pub(super) fn start_list(s: &mut State) {
 
 /// Applies the latest listing. The selection stays while its sandbox is listed and clears when it
 /// goes. The first list to arrive selects its first sandbox. A failure replaces only a list that
-/// isn't showing yet; one already up stays, with a note in the sidebar. Being signed out replaces
+/// isn't showing yet; one already up stays, with a note above the details. Being signed out replaces
 /// it too, since none of its sandboxes can be used until signing in. False for an answer a newer
 /// listing has replaced, which is dropped.
 pub(super) fn listed(
@@ -112,7 +113,7 @@ pub(super) fn listed(
     }
     s.listing = false;
     let first = !matches!(s.inventory, Inventory::Loaded(_));
-    s.inventory = match answer {
+    let incoming = match answer {
         Ok(list) => Inventory::Loaded(list),
         Err(message) if !first && inventory::trouble(&message) != Trouble::SignedOut => {
             s.refresh_failed = Some(message);
@@ -121,12 +122,33 @@ pub(super) fn listed(
         Err(message) => Inventory::Failed(message),
     };
     s.refresh_failed = None;
-    let rows = s.inventory.sandboxes();
-    s.selected = match s.selected.take() {
-        Some(name) if rows.iter().any(|r| r.name == name) => Some(name),
-        None if first => rows.first().map(|r| r.name.clone()),
+    // sbx can reuse a name. Drop cached ports and policy data for the old instance.
+    let same_instance = selected(s).is_some_and(|old| {
+        incoming
+            .sandboxes()
+            .iter()
+            .any(|new| new.name == old.name && new.created_at == old.created_at)
+    });
+    s.inventory = incoming;
+    let previous = s.selected.take();
+    let retained = previous
+        .as_ref()
+        .is_some_and(|name| visible(s).any(|r| r.name == *name));
+    s.selected = match previous {
+        Some(name) if retained => Some(name),
+        _ if first || !s.search.text.trim().is_empty() => visible(s).next().map(|r| r.name.clone()),
         _ => None,
     };
+    // A prompt belongs to the exact sandbox it opened on, even across a background refresh.
+    if !same_instance || !retained {
+        s.ports.clear();
+        s.blocked.clear();
+        s.hosts_collapsed = false;
+        network::cancel(s);
+    }
+    if matches!(s.modal, Modal::Publish) && !selected(s).is_some_and(|sb| sb.status == "running") {
+        network::cancel(s);
+    }
     true
 }
 
@@ -176,10 +198,15 @@ pub(super) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
 /// The window coming to the front refreshes at once, then often; going behind slows refreshing
 /// after the one already due.
 pub(super) fn focus_changed(s: &mut State, focused: bool, tx: &mut Tx) {
+    let returning = focused && !s.focused;
     s.focused = focused;
     if focused {
-        refresh(s);
         s.next_poll = tx.clock() + POLL_FRONT;
+    }
+    // Rune also announces the initial focus. Startup already checks sbx in on_ready,
+    // and a headless scene should keep its supplied inventory and CLI state.
+    if returning {
+        refresh(s);
         // Back from signing in, say.
         if s.settings_open() || !s.accounts.all_stored() {
             start_account_check(s)

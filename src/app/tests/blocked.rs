@@ -105,7 +105,10 @@ fn says_none_and_counts_what_doesnt_show() {
 
     let mut rt = runtime((900.0, 900.0));
     wait_until(&mut rt, |s| s.blocked.get(LONG_NAME).is_some());
-    assert_eq!(text_of(&rt, "detail-blocked-none").as_deref(), Some("None"));
+    assert_eq!(
+        text_of(&rt, "detail-blocked-none").as_deref(),
+        Some("No blocked hosts in the log.")
+    );
 }
 
 /// Allow… asks which sandboxes, sbx adds the rule, and the host shows as allowed once sbx says so.
@@ -157,19 +160,24 @@ fn allows_a_blocked_host_for_the_sandbox_or_every_one() {
     wait_until(&mut rt, |s| loaded(s) && s.blocked.get(LONG_NAME).is_some());
     assert!(rt.find("detail-blocked-scopes").is_none());
 
+    click(&mut rt, "toggle-hosts");
+    assert!(rt.find("detail-blocked-allow-0").is_none());
+    click(&mut rt, "toggle-hosts");
+
     // Asked, then cancelled.
     click(&mut rt, "detail-blocked-allow-0");
     assert_eq!(
         text_of(&rt, "detail-blocked-scopes/lead").as_deref(),
-        Some("Allow example.com:443 for")
+        Some("example.com:443")
     );
-    click(&mut rt, "detail-blocked-allow-cancel");
+    click(&mut rt, "network-cancel");
     assert!(rt.find("detail-blocked-scopes").is_none());
 
     // sbx refuses: it says why, under the host.
     *REFUSE.lock().unwrap() = Some("error: daemon unavailable".into());
     click(&mut rt, "detail-blocked-allow-0");
     click(&mut rt, "detail-blocked-allow-sandbox");
+    click(&mut rt, "confirm-allow");
     wait_until(&mut rt, |s| {
         s.allow_busy.is_none() && s.allow_error.is_some()
     });
@@ -180,6 +188,7 @@ fn allows_a_blocked_host_for_the_sandbox_or_every_one() {
 
     click(&mut rt, "detail-blocked-allow-0");
     click(&mut rt, "detail-blocked-allow-sandbox");
+    click(&mut rt, "confirm-allow");
     wait_until(&mut rt, |s| {
         s.allow_busy.is_none()
             && matches!(s.blocked.get(LONG_NAME), Some(Ok(list)) if list[0].standing == Standing::Allowed)
@@ -196,6 +205,8 @@ fn allows_a_blocked_host_for_the_sandbox_or_every_one() {
 
     click(&mut rt, "detail-blocked-allow-1");
     click(&mut rt, "detail-blocked-allow-every");
+    assert_eq!(ALLOWED.lock().unwrap().len(), 1);
+    click(&mut rt, "confirm-allow");
     wait_until(&mut rt, |s| {
         s.allow_busy.is_none() && ALLOWED.lock().unwrap().len() == 2
     });

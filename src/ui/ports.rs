@@ -1,26 +1,22 @@
-//! The detail card's Ports: the sandbox's published ports, each with Open and Unpublish, and a
-//! field to publish another while it's running.
+//! The detail card's Ports: the sandbox's published ports, each with Open and Unpublish, and
+//! a button to publish another while it is running.
 
-use rune::{El, Key, KeyEvent, Mods, TextEdit, Tx, col, row, text};
-use rune_kit::{
-    Button, ButtonVariant, IconButton, IconButtonVariant, Kit, Loader, TextInput, glyphs,
-};
+use rune::{El, Tx, col, icon, row, spacer, text};
+use rune_kit::{Button, ButtonVariant, IconButton, IconButtonVariant, Kit, glyphs};
 
+use super::harbor;
 use crate::sandbox::{Port, Sandbox};
 
 /// What the section shows and does.
 pub struct Ports<'a, S> {
     /// As `sbx port ls` last said for this sandbox: `None` until it first answers.
     pub list: Option<&'a Result<Vec<Port>, String>>,
-    /// The port being typed.
-    pub entry: &'a TextEdit,
     /// A publish or unpublish is under way.
     pub busy: bool,
     /// The sandbox is stopping, so publishing, which starts it, waits until it has.
     pub stopping: bool,
     /// Why the last one failed.
     pub error: Option<String>,
-    pub edit: fn(&mut S) -> &mut TextEdit,
     pub publish: fn(&mut S, &mut Tx),
     pub unpublish: fn(&mut S, &Port, &mut Tx),
 }
@@ -41,8 +37,13 @@ pub const NOT_A_PORT: &str =
     "Type the sandbox's port, like 3000, or a Mac port and the sandbox's, like 8080:3000.";
 
 pub fn section<S: 'static>(sandbox: &Sandbox, p: Ports<S>, k: &Kit) -> El {
-    let label = text("Ports").font(k.ty.small).color(k.c.text_faint);
-    let mut body = col().w_full().gap(6.0);
+    let mut label = harbor::section(
+        k,
+        &harbor::PORT,
+        "Ports",
+        p.list.and_then(|v| v.as_ref().ok()).map(Vec::len),
+    );
+    let mut body = col().w_full();
     body = match p.list {
         None => body.child(faint(k, "Checking…").key("detail-ports-checking")),
         Some(Err(message)) => body.child(
@@ -54,7 +55,7 @@ pub fn section<S: 'static>(sandbox: &Sandbox, p: Ports<S>, k: &Kit) -> El {
                 .wrap(),
         ),
         Some(Ok(list)) if list.is_empty() => body.child(
-            text("None")
+            text("No published ports.")
                 .key("detail-ports-none")
                 .font(k.ty.ui)
                 .color(k.c.text_faint),
@@ -67,21 +68,21 @@ pub fn section<S: 'static>(sandbox: &Sandbox, p: Ports<S>, k: &Kit) -> El {
     };
     let running = sandbox.status == "running" && !p.stopping;
     if running {
-        body = body.child(publish_row(&p, k));
+        label = label.child(spacer()).child(
+            Button::new("Publish")
+                .icon(&harbor::PLUS)
+                .variant(ButtonVariant::Ghost)
+                .disabled(p.busy)
+                .on_press_tx(p.publish)
+                .build(k)
+                .key("add-port"),
+        );
     } else if (sandbox.status == "stopped" || p.stopping) && !sandbox.workspace_missing {
         // Publishing would start a stopped sandbox, which then stops again soon after.
         body =
             body.child(faint(k, "Open the sandbox to publish a port.").key("detail-ports-stopped"));
     }
-    let typed = p.entry.text.trim();
-    let problem = if let Some(message) = p.error {
-        Some(message)
-    } else if running && !typed.is_empty() && spec(typed).is_none() {
-        Some(NOT_A_PORT.into())
-    } else {
-        None
-    };
-    body = body.children(problem.map(|message| {
+    body = body.children(p.error.map(|message| {
         text(message)
             .key("detail-ports-error")
             .font(k.ty.small)
@@ -92,7 +93,7 @@ pub fn section<S: 'static>(sandbox: &Sandbox, p: Ports<S>, k: &Kit) -> El {
     col()
         .key("detail-ports")
         .w_full()
-        .gap(4.0)
+        .gap(9.0)
         .child(label)
         .child(body)
 }
@@ -115,7 +116,7 @@ fn port_row<S: 'static>(
     } else {
         k.c.text_base
     };
-    let mut what = format!("→ port {} in the sandbox", port.sandbox_port);
+    let mut what = format!("→ {}", port.sandbox_port);
     if !port.protocol.is_empty() && !port.protocol.starts_with("tcp") {
         what.push_str(&format!(", {}", port.protocol.to_uppercase()));
     }
@@ -124,6 +125,7 @@ fn port_row<S: 'static>(
     }
     let open = port.url().map(|url| {
         Button::new("Open")
+            .trailing(icon(&harbor::EXTERNAL, 14.0).color(k.c.text_accent))
             .variant(ButtonVariant::Ghost)
             .help(format!("Opens {url} in your browser"))
             .on_press_tx(move |_: &mut S, tx: &mut Tx| {
@@ -149,12 +151,15 @@ fn port_row<S: 'static>(
         .key(format!("detail-port-unpublish-{i}"));
     row()
         .key(format!("detail-port-{i}"))
+        .py(10.0)
+        .border_sides([1.0, 0.0, 0.0, 0.0], k.c.border_muted)
         .w_full()
         .gap(8.0)
         .center_y()
         .child(
             row()
-                .gap(6.0)
+                .gap(8.0)
+                .flex_wrap()
                 .grow(1.0)
                 .shrink()
                 .min_w(0.0)
@@ -162,14 +167,17 @@ fn port_row<S: 'static>(
                 .child(
                     text(port.address())
                         .key("address")
-                        .font(k.ty.ui)
+                        .font(k.ty.mono)
+                        .wrap()
+                        .shrink()
+                        .min_w(0.0)
                         .color(ink)
                         .selectable(true),
                 )
                 .child(
                     text(what)
                         .key("what")
-                        .font(k.ty.small)
+                        .font(k.ty.mono)
                         .color(k.c.text_faint)
                         .wrap()
                         .shrink()
@@ -178,48 +186,6 @@ fn port_row<S: 'static>(
         )
         .children(open)
         .child(remove)
-}
-
-/// The field a port is typed in, and Publish, or a spinner while sbx works.
-fn publish_row<S: 'static>(p: &Ports<S>, k: &Kit) -> El {
-    let ready = spec(&p.entry.text).is_some() && !p.busy;
-    let (publish, edit) = (p.publish, p.edit);
-    let action = if p.busy {
-        row()
-            .key("detail-ports-busy")
-            .px(12.0)
-            .child(Loader::new().size(14.0).build(k))
-    } else {
-        Button::new("Publish")
-            .disabled(!ready)
-            .help("Runs sbx port publish, so it answers on your Mac")
-            .on_press_tx(publish)
-            .build(k)
-            .key("detail-port-publish")
-    };
-    row()
-        .w_full()
-        .gap(8.0)
-        .center_y()
-        .child(
-            TextInput::new(p.entry)
-                .label("Port to publish")
-                .placeholder("Port, like 3000")
-                .width(Some(180.0))
-                .on_edit(edit)
-                .on_submit(publish)
-                // Esc clears the field rather than leaving it to the window.
-                .on_key(move |s: &mut S, ev: &KeyEvent, _: &mut Tx| {
-                    let esc = ev.key == Key::Escape && ev.mods == Mods::default();
-                    if esc {
-                        *edit(s) = TextEdit::default()
-                    }
-                    esc
-                })
-                .build(k)
-                .key("detail-port-input"),
-        )
-        .child(action)
 }
 
 fn faint(k: &Kit, s: &str) -> El {

@@ -50,6 +50,8 @@ const GROUPS: &[Group] = &[
                 "Select the previous or next sandbox",
                 Keys::Any(&["↑", "↓"]),
             ),
+            ("Open the selected search result", Keys::Any(&["↩"])),
+            ("Clear the search field", Keys::Any(&["Esc"])),
         ],
     },
     Group {

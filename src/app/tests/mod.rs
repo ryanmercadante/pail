@@ -170,9 +170,9 @@ fn click(rt: &mut Runtime<State>, key: &str) {
 /// The card shows `sb`'s name, workspaces and agent.
 fn assert_shows(rt: &Runtime<State>, sb: &Sandbox) {
     let workspaces = if sb.workspaces.is_empty() {
-        "None".to_owned()
+        "No workspace".to_owned()
     } else {
-        sb.folders().join("\n")
+        sb.folders()[0].clone()
     };
     assert_eq!(rt.state.selected.as_deref(), Some(sb.name.as_str()));
     assert_eq!(text_of(rt, "detail-name"), Some(sb.name.clone()));

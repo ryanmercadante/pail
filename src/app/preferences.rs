@@ -7,13 +7,23 @@ pub(super) fn open_settings(s: &mut State, _: &mut Tx) {
     if !menu::enabled(s).settings {
         return;
     }
-    s.modal = Modal::Settings;
+    s.modal = Modal::Settings(None);
     start_account_check(s);
 }
 
+pub(super) fn accounts_for_draft(s: &mut State) {
+    if s.draft().is_some_and(|d| !d.creating)
+        && let Modal::NewSandbox(draft) = std::mem::replace(&mut s.modal, Modal::None)
+    {
+        s.modal = Modal::Settings(Some(draft));
+        s.settings_page = Page::Accounts;
+        start_account_check(s);
+    }
+}
+
 pub(super) fn close_settings(s: &mut State) {
-    if s.settings_open() {
-        s.modal = Modal::None
+    if let Modal::Settings(draft) = &mut s.modal {
+        s.modal = draft.take().map_or(Modal::None, Modal::NewSandbox)
     }
     s.key_entry = None;
     s.account_error = None;

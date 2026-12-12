@@ -4,6 +4,7 @@
 pub mod accounts;
 pub mod blocked;
 pub mod detail;
+pub mod harbor;
 pub mod inventory;
 pub mod new_sandbox;
 pub mod notice;

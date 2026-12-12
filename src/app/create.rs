@@ -107,6 +107,8 @@ pub(super) fn finish_create(s: &mut State) -> Option<String> {
     if s.draft().is_some() {
         s.modal = Modal::None
     }
+    s.search = TextEdit::default();
+    s.hosts_collapsed = false;
     s.selected = Some(name.clone());
     Some(name)
 }

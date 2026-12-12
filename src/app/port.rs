@@ -62,7 +62,7 @@ pub(super) fn publish_port(s: &mut State, _: &mut Tx) {
 /// stopped sandbox stays stopped for it.
 pub(super) fn unpublish_port(s: &mut State, port: &Port, _: &mut Tx) {
     let alone = match s.selected.as_deref().and_then(|name| s.ports.get(name)) {
-        Some(Ok(all)) => port.unpublishes_alone(all),
+        Some(Ok(all)) => all.contains(port) && port.unpublishes_alone(all),
         _ => false,
     };
     if !alone {
@@ -120,7 +120,12 @@ pub(super) fn port_changed(
     s.port_busy = None;
     let still_selected = s.selected.as_deref() == Some(name.as_str());
     match changed {
-        Ok(()) if still_selected => s.port_entry = TextEdit::default(),
+        Ok(()) if still_selected => {
+            s.port_entry = TextEdit::default();
+            if matches!(s.modal, Modal::Publish) {
+                s.modal = Modal::None;
+            }
+        }
         Ok(()) => {}
         Err(message) => s.port_error = Some((name, message)),
     }

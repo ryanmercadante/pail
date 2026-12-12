@@ -224,6 +224,8 @@ fn no_sandboxes_says_so_and_can_check_again() {
         text_of(&rt, "inventory/title").as_deref(),
         Some("No sandboxes yet")
     );
+    click(&mut rt, "inventory-create");
+    assert!(rt.state.draft().is_some());
 }
 
 #[test]
@@ -271,7 +273,11 @@ fn a_sandbox_with_two_workspaces_lists_both_marking_the_read_only_one() {
     click(&mut rt, "claude-api-server");
     assert_eq!(
         text_of(&rt, "detail-workspace/value").as_deref(),
-        Some("/Users/dev/code/api-server\n/Users/dev/code/shared-protos (read-only)")
+        Some("/Users/dev/code/api-server")
+    );
+    assert_eq!(
+        text_of(&rt, "detail-extra-0/value").as_deref(),
+        Some("/Users/dev/code/shared-protos (read-only)")
     );
 }
 

@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use rune::{El, Tx, col, row, text};
-use rune_kit::{Button, Kit};
+use rune_kit::{Button, ButtonVariant, Kit};
 
 use crate::cli::session::Job;
 use crate::sandbox::Sandbox;
@@ -83,6 +83,7 @@ pub fn diagnose_job(sbx: &Path) -> Job {
 
 /// What the card does: list again, and run sign-in or diagnostics in the terminal app.
 pub struct Actions<S> {
+    pub new_sandbox: fn(&mut S, &mut Tx),
     pub reload: fn(&mut S, &mut Tx),
     pub sign_in: fn(&mut S, &mut Tx),
     pub diagnose: fn(&mut S, &mut Tx),
@@ -132,9 +133,21 @@ pub fn view<S: 'static>(inventory: &Inventory, k: &Kit, actions: Actions<S>) -> 
             k,
             "inventory",
             "No sandboxes yet",
-            "Sandboxes you create with sbx in Terminal appear in this list.",
+            "Choose a workspace and an agent to create your first sandbox. Sandboxes created with sbx appear here too.",
             None,
-            retry("Check again"),
+            row()
+                .w_full()
+                .flex_wrap()
+                .gap(8.0)
+                .child(
+                    Button::new("New Sandbox")
+                        .icon(&super::harbor::PLUS)
+                        .variant(ButtonVariant::Submit)
+                        .on_press_tx(actions.new_sandbox)
+                        .build(k)
+                        .key("inventory-create"),
+                )
+                .child(retry("Check again")),
         ),
         Inventory::Failed(message) => match trouble(message) {
             Trouble::SignedOut => notice::message(

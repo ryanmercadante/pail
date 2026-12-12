@@ -7,10 +7,11 @@ use std::path::{Path, PathBuf};
 
 use rune::{El, Key, KeyEvent, Mods, ScrollSpec, TextEdit, Tx, col, row, text};
 use rune_kit::{
-    Button, ButtonVariant, Callout, Checkbox, Collapsible, Dialog, Field, IconButton,
-    IconButtonVariant, Kit, Loader, SegmentedControl, TextInput, glyphs,
+    Button, ButtonVariant, Callout, Collapsible, Dialog, Field, IconButton, IconButtonVariant, Kit,
+    Loader, SegmentedControl, Switch, TextInput, glyphs,
 };
 
+use super::harbor;
 use crate::agent::{Agent, Service};
 use crate::cli::host::Host;
 use crate::cli::shell::quoted;
@@ -29,6 +30,7 @@ pub struct Draft {
     suggested: String,
     /// More options is open. It starts closed, and closing it keeps what's in it.
     pub more: bool,
+    pub command_hidden: bool,
     /// The folder is the top of a Git repository, so clone mode can be offered.
     pub repo: bool,
     /// Clone mode was asked for. It only counts while the folder is a repository.
@@ -317,6 +319,7 @@ pub struct Actions<S> {
     /// Picks a folder.
     pub choose: fn(&mut S, &mut Tx),
     /// Picks an extra folder to add.
+    pub accounts_for_draft: fn(&mut S),
     pub add_folder: fn(&mut S, &mut Tx),
     /// Picks an env file to add.
     pub add_env_file: fn(&mut S, &mut Tx),
@@ -339,6 +342,7 @@ pub fn dialog<S: 'static>(
         cancel,
         choose,
         add_folder,
+        accounts_for_draft,
         add_env_file,
         create,
     } = actions;
@@ -364,30 +368,39 @@ pub fn dialog<S: 'static>(
         None => value("No folder chosen".into(), k.c.text_faint),
     };
     let folder_row = Field::new()
-        .label("Folder")
+        .label("Workspace")
         .control(
             row()
                 .w_full()
                 .gap(12.0)
                 .center_y()
-                .child(folder_value.grow(1.0))
+                .radius(9.0)
+                .border(1.0, k.c.border_base)
+                .padding(8.0)
+                .child(rune::icon(&harbor::FOLDER, 19.0).color(k.c.text_accent))
+                .child(folder_value.grow(1.0).min_w(0.0).shrink())
                 .child(
-                    Button::new("Choose…")
-                        .disabled(creating)
-                        .on_press_tx(choose)
-                        .build(k)
-                        .key("new-choose"),
+                    Button::new(if draft.folder.is_some() {
+                        "Change…"
+                    } else {
+                        "Choose…"
+                    })
+                    .disabled(creating)
+                    .on_press_tx(choose)
+                    .build(k)
+                    .key("new-choose"),
                 ),
         )
         .build(k)
         .key("new-folder");
     let name_field = Field::new()
-        .label("Name")
+        .label("Sandbox name")
         .error_opt(problem.clone())
         .control(
             TextInput::new(&draft.name)
-                .label("Name")
+                .label("Sandbox name")
                 .placeholder("my-sandbox")
+                .height(36.0)
                 .width(None)
                 .invalid(problem.is_some())
                 .read_only(creating)
@@ -409,7 +422,10 @@ pub fn dialog<S: 'static>(
     let labels = Agent::ALL.map(Agent::label);
     let picker = SegmentedControl::new(&labels, Agent::ALL.iter().position(|a| *a == draft.agent))
         .label("Agent")
-        .fit()
+        .width(None)
+        .icon(0, &harbor::CODE)
+        .icon(1, &harbor::STAR)
+        .icon(2, &harbor::PROMPT)
         .on_pick(move |s: &mut S, i: usize, _: &mut Tx| {
             if let Some(draft) = access(s).filter(|d| !d.creating) {
                 draft.pick_agent(Agent::ALL[i])
@@ -428,11 +444,11 @@ pub fn dialog<S: 'static>(
                 .key("new-shell-about")
                 .color(k.c.text_faint),
         ),
-        (_, Some(Service::OpenAi)) => Some(text("Codex will start signed out. Set up an OpenAI account in Settings ▸ Accounts (⌘,) first.")
+        (_, Some(Service::OpenAi)) => Some(text("Codex will start signed out. Connect an OpenAI account in Settings.")
             .key("new-signed-out")
             .color(k.c.warning.fg)),
         // Claude Code can sign in on its own, so this is no warning.
-        (_, Some(Service::Anthropic)) => Some(text("Claude Code will ask you to sign in with /login, unless you save an Anthropic API key in Settings ▸ Accounts (⌘,).")
+        (_, Some(Service::Anthropic)) => Some(text("Claude Code will ask you to sign in with /login unless you save an Anthropic API key in Settings.")
             .key("new-signed-out")
             .color(k.c.text_faint)),
         (_, None) => None,
@@ -441,8 +457,18 @@ pub fn dialog<S: 'static>(
     let agent_value = col()
         .w_full()
         .gap(6.0)
-        .child(row().child(picker))
-        .children(note);
+        .child(row().w_full().child(picker))
+        .children(note)
+        .children(signed_out.map(|_| {
+            row().child(
+                Button::new("Set up in Accounts…")
+                    .variant(ButtonVariant::Ghost)
+                    .on_press(accounts_for_draft)
+                    .disabled(creating)
+                    .build(k)
+                    .key("new-accounts"),
+            )
+        }));
     let agent = Field::new()
         .label("Agent")
         .control(agent_value)
@@ -463,16 +489,22 @@ pub fn dialog<S: 'static>(
                 .pt(8.0)
                 .gap(16.0)
                 .child(clone(draft, k, access))
+                .child(size(draft, k, access, cancel, create))
                 .child(folders(draft, k, access, add_folder))
-                .child(env_files(draft, k, access, add_env_file))
-                .child(size(draft, k, access, cancel, create)),
+                .child(env_files(draft, k, access, add_env_file)),
         )
         .build(k)
         .key("new-more");
     let preview = draft.preview().map(|request| {
-        Field::new()
-            .label("Creates it with")
-            .control(
+        Collapsible::new("Command preview", !draft.command_hidden)
+            .arrow_always()
+            .disabled(creating)
+            .on_toggle(move |s: &mut S| {
+                if let Some(draft) = access(s) {
+                    draft.command_hidden = !draft.command_hidden
+                }
+            })
+            .child(
                 col()
                     .w_full()
                     .padding(10.0)
@@ -504,9 +536,9 @@ pub fn dialog<S: 'static>(
         .w_full()
         .padding(20.0)
         .gap(16.0)
-        .child(name_field)
         .child(folder_row)
         .child(agent)
+        .child(name_field)
         .child(more)
         .children(preview)
         .children(error);
@@ -540,7 +572,6 @@ pub fn dialog<S: 'static>(
     };
     let actions = row()
         .w_full()
-        .padding(12.0)
         .gap(8.0)
         .center_y()
         .justify_end()
@@ -557,7 +588,7 @@ pub fn dialog<S: 'static>(
 
     Dialog::new("new-sandbox-dialog", "New Sandbox")
         .open(true)
-        .width(520.0)
+        .width(584.0)
         .fit()
         .close_disabled(creating)
         .on_close(cancel)
@@ -583,8 +614,9 @@ fn clone<S: 'static>(draft: &Draft, k: &Kit, access: fn(&mut S) -> Option<&mut D
     } else {
         "For a folder that's a Git repository.".to_owned()
     };
-    let checkbox = Checkbox::new(draft.cloning())
-        .label("Work on a clone of the repository")
+    let toggle = Switch::new(draft.cloning())
+        .label("Private Git clone")
+        .hide_label()
         .disabled(draft.creating || !draft.repo)
         .on_toggle(move |s: &mut S| {
             if let Some(draft) = access(s).filter(|d| d.repo && !d.creating) {
@@ -593,15 +625,29 @@ fn clone<S: 'static>(draft: &Draft, k: &Kit, access: fn(&mut S) -> Option<&mut D
         })
         .build(k)
         .key("new-clone");
-    col().w_full().gap(4.0).child(checkbox).child(
-        text(about)
-            .key("new-clone-about")
-            .font(k.ty.small)
-            .color(k.c.text_faint)
-            .selectable(true)
-            .wrap()
-            .pl(28.0),
-    )
+    col()
+        .w_full()
+        .gap(4.0)
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .child(
+                    text("Private Git clone")
+                        .font(k.ty.ui_medium)
+                        .color(k.c.text_base),
+                )
+                .child(rune::spacer())
+                .child(toggle),
+        )
+        .child(
+            text(about)
+                .key("new-clone-about")
+                .font(k.ty.small)
+                .color(k.c.text_faint)
+                .selectable(true)
+                .wrap(),
+        )
 }
 
 /// Extra folders: one row each, with whether the agent can change it and a Remove button, then
@@ -672,22 +718,30 @@ fn folders<S: 'static>(
         .wrap();
     let add = row().child(
         Button::new("Add Folder…")
+            .icon(&harbor::PLUS)
+            .variant(ButtonVariant::Ghost)
             .disabled(creating)
             .on_press_tx(add_folder)
             .build(k)
             .key("new-add-folder"),
     );
-    Field::new()
-        .label("Extra folders")
-        .control(
-            col()
+    col()
+        .w_full()
+        .gap(6.0)
+        .child(
+            row()
                 .w_full()
-                .gap(8.0)
-                .child(hint)
-                .children(rows)
+                .center_y()
+                .child(
+                    text("Extra folders")
+                        .font(k.ty.ui_medium)
+                        .color(k.c.text_base),
+                )
+                .child(rune::spacer())
                 .child(add),
         )
-        .build(k)
+        .child(hint)
+        .children(rows)
         .key("new-folders")
 }
 
@@ -751,22 +805,30 @@ fn env_files<S: 'static>(
         .wrap();
     let add = row().child(
         Button::new("Add Env File…")
+            .icon(&harbor::PLUS)
+            .variant(ButtonVariant::Ghost)
             .disabled(creating)
             .on_press_tx(add_env_file)
             .build(k)
             .key("new-add-env-file"),
     );
-    Field::new()
-        .label("Environment variables")
-        .control(
-            col()
+    col()
+        .w_full()
+        .gap(6.0)
+        .child(
+            row()
                 .w_full()
-                .gap(8.0)
-                .child(hint)
-                .children(rows)
+                .center_y()
+                .child(
+                    text("Environment variables")
+                        .font(k.ty.ui_medium)
+                        .color(k.c.text_base),
+                )
+                .child(rune::spacer())
                 .child(add),
         )
-        .build(k)
+        .child(hint)
+        .children(rows)
         .key("new-env-files")
 }
 

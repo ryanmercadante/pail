@@ -3,9 +3,12 @@
 //! Appearance (light, dark or the system's) and Accounts (the accounts agents sign in with,
 //! [`crate::ui::accounts`]), each a card of rows with their controls on the right.
 
+use super::harbor;
 use rune::prefs::Prefs;
-use rune::{Color, El, Icon, ScrollSpec, Tx, col, el, icon, row, spacer, text};
-use rune_kit::{Dialog, IconButton, IconButtonVariant, Kit, Palette, SegmentedControl, glyphs};
+use rune::{El, Icon, ScrollSpec, Tx, col, el, icon, row, spacer, text};
+use rune_kit::{
+    Button, ButtonVariant, Dialog, IconButton, IconButtonVariant, Kit, SegmentedControl, glyphs,
+};
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::Path;
@@ -220,13 +223,14 @@ static SHORTCUTS_ICON: Icon = Icon {
     body: r#"<rect x="1.75" y="4" width="12.5" height="8.5" rx="1.5" stroke="currentColor"/><path d="M4.5 6.75h1M7.5 6.75h1M10.5 6.75h1M5.5 9.75h5" stroke="currentColor" stroke-linecap="round"/>"#,
 };
 
-const NAV_W: f32 = 184.0;
-const WIDTH: f32 = 780.0;
-const HEIGHT: f32 = 480.0;
+const NAV_W: f32 = 168.0;
+const WIDTH: f32 = 752.0;
+const HEIGHT: f32 = 536.0;
 
 /// What the Settings dialog shows and what its controls do.
 pub struct View<S> {
     pub page: Page,
+    pub back_to_draft: bool,
     /// What Open uses now. Rex is offered only while it's installed.
     pub chosen: OpenIn,
     pub rex_installed: bool,
@@ -257,13 +261,13 @@ pub fn dialog<S: 'static>(v: View<S>, accounts: El, k: &Kit, layer: &mut Vec<El>
                     .role("tab")
                     .label(page.title())
                     .w_full()
-                    .h(30.0)
+                    .h(38.0)
                     .px(10.0)
                     .gap(10.0)
                     .center_y()
                     .radius(6.0)
                     .fill(if here {
-                        k.c.layer_03
+                        k.c.pressed
                     } else {
                         rune::Color::TRANSPARENT
                     })
@@ -274,7 +278,7 @@ pub fn dialog<S: 'static>(v: View<S>, accounts: El, k: &Kit, layer: &mut Vec<El>
                     })
                     .on_press(move |s: &mut S| go(s, page))
                     .child(icon(page.icon(), 16.0).color(if here {
-                        k.c.icon_base
+                        k.c.text_accent
                     } else {
                         k.c.icon_muted
                     }))
@@ -296,12 +300,9 @@ pub fn dialog<S: 'static>(v: View<S>, accounts: El, k: &Kit, layer: &mut Vec<El>
         .pr(12.0)
         .gap(8.0)
         .center_y()
-        .child(text("Settings").font(k.ty.ui).color(k.c.text_muted))
-        .child(text("/").font(k.ty.ui).color(k.c.text_faint))
         .child(
-            text(v.page.title())
-                .key("settings-crumb")
-                .font(k.ty.ui)
+            text("Settings")
+                .font(harbor::heading(k, 19.0))
                 .color(k.c.text_base),
         )
         .child(spacer())
@@ -326,8 +327,6 @@ pub fn dialog<S: 'static>(v: View<S>, accounts: El, k: &Kit, layer: &mut Vec<El>
         .grow(1.0)
         .min_w(0.0)
         .h_full()
-        .child(top)
-        .child(el().w_full().h(1.0).fill(k.c.border_muted))
         .child(
             col()
                 .key("settings-page")
@@ -337,9 +336,17 @@ pub fn dialog<S: 'static>(v: View<S>, accounts: El, k: &Kit, layer: &mut Vec<El>
                 .min_h(0.0)
                 .scroll(ScrollSpec::default())
                 .child(
+                    text(v.page.title())
+                        .key("settings-crumb")
+                        .font(harbor::heading(k, 21.0))
+                        .color(k.c.text_base)
+                        .px(24.0)
+                        .pt(18.0),
+                )
+                .child(
                     page.key(format!("settings-page-{}", v.page.id()))
                         .w_full()
-                        .px(28.0)
+                        .px(24.0)
                         .pt(20.0)
                         .pb(28.0)
                         .gap(24.0),
@@ -353,13 +360,34 @@ pub fn dialog<S: 'static>(v: View<S>, accounts: El, k: &Kit, layer: &mut Vec<El>
         .height(HEIGHT)
         .on_close(close)
         .child(
-            row()
-                .key("settings")
+            col()
                 .w_full()
                 .h_full()
-                .child(nav)
-                .child(el().w(1.0).h_full().fill(k.c.border_muted))
-                .child(content),
+                .child(top)
+                .child(el().w_full().h(1.0).fill(k.c.border_muted))
+                .child(
+                    row()
+                        .key("settings")
+                        .w_full()
+                        .grow(1.0)
+                        .min_h(0.0)
+                        .child(nav)
+                        .child(el().w(1.0).h_full().fill(k.c.border_muted))
+                        .child(content),
+                ),
+        )
+        .footer(
+            row().w_full().justify_end().child(
+                Button::new(if v.back_to_draft {
+                    "Back to New Sandbox"
+                } else {
+                    "Done"
+                })
+                .variant(ButtonVariant::Submit)
+                .on_press(close)
+                .build(k)
+                .key("settings-done"),
+            ),
         )
         .build(k, layer);
 }
@@ -374,7 +402,7 @@ fn general<S: 'static>(v: &View<S>, k: &Kit) -> El {
             CHOICES.iter().position(|c| *c == v.chosen),
         )
         .label("Open sessions in")
-        .width(Some(180.0))
+        .width(None)
         .on_pick(move |s: &mut S, i: usize, _: &mut Tx| pick(s, CHOICES[i]))
         .build(k)
         .key("settings-open-in");
@@ -392,19 +420,30 @@ fn general<S: 'static>(v: &View<S>, k: &Kit) -> El {
                 .color(k.c.text_muted),
         )
     };
-    let mut copy = col()
-        .gap(2.0)
-        .child(title(k, "Open sessions in"))
-        .child(description(k, what));
+    let mut page = col().w_full().key("settings-sessions").child(
+        col()
+            .w_full()
+            .gap(10.0)
+            .key("settings-open-in-row")
+            .child(title(k, "Open sessions in"))
+            .child(control)
+            .child(description(k, what)),
+    );
     if v.rex_installed && v.chosen == OpenIn::Rex {
-        copy = copy.child(description(k, "To switch Rex to the sandbox's session as it opens, turn on Remote Control in Rex's settings. Otherwise it's in Rex's sidebar.").key("settings-rex-note"));
+        let note =
+            "Turn on Remote Control in Rex settings. Otherwise, find the session in its sidebar.";
+        page = page.child(
+            col()
+                .w_full()
+                .gap(5.0)
+                .radius(9.0)
+                .padding(14.0)
+                .fill(k.c.pressed)
+                .child(title(k, "Switch to Rex automatically"))
+                .child(description(k, note).key("settings-rex-note")),
+        );
     }
-    col().child(section(
-        k,
-        "settings-sessions",
-        "Sessions",
-        vec![setting("settings-open-in-row", copy, control)],
-    ))
+    page
 }
 
 /// Appearance: light, dark or the system's, each a card with a little Pail in it.
@@ -461,94 +500,32 @@ fn appearance<S: 'static>(v: &View<S>, k: &Kit) -> El {
     )
 }
 
-const PREVIEW: (f32, f32) = (150.0, 88.0);
-
-/// A little Pail window in `scheme`'s colours: System's is half light, half dark.
+/// Anchor the lighthouse to the right edge, even when the window narrows.
 fn preview(scheme: Scheme) -> El {
-    let (w, h) = PREVIEW;
-    let light = Kit::neutral(false);
-    let dark = Kit::neutral(true);
-    let frame = el().size(w, h).radius(6.0).clip_rounded(6.0);
+    let coast = |dark| {
+        harbor::coast(dark)
+            .pin(None, Some(0.0), Some(0.0), None)
+            .size(224.0, 76.0)
+    };
+    let frame = el().w_full().h(76.0).radius(6.0).clip_rounded(6.0);
     match scheme {
-        Scheme::Light => frame.child(mock(&light.c)),
-        Scheme::Dark => frame.child(mock(&dark.c)),
-        Scheme::System => frame.child(mock(&light.c)).child(
-            el().absolute(w / 2.0, 0.0)
-                .size(w / 2.0, h)
-                .clip_rounded(0.0)
-                .child(mock(&dark.c).absolute(-w / 2.0, 0.0)),
+        Scheme::Light => frame.child(coast(false)),
+        Scheme::Dark => frame.child(coast(true)),
+        Scheme::System => frame.child(coast(false)).child(
+            row()
+                .w_full()
+                .h_full()
+                .child(spacer())
+                .child(el().grow(1.0).h_full().clip_rounded(0.0).child(coast(true))),
         ),
     }
 }
 
-/// The window [`preview`] draws: a sidebar of rows, a title, a card of statuses and a field.
-fn mock(c: &Palette) -> El {
-    let (w, h) = PREVIEW;
-    let side = 34.0;
-    let bar = |x: f32, y: f32, bw: f32, bh: f32, fill: Color| {
-        el().absolute(x, y).size(bw, bh).radius(bh / 2.0).fill(fill)
-    };
-    let status = |y: f32, dot: Color| {
-        row()
-            .absolute(5.0, y)
-            .gap(3.0)
-            .center_y()
-            .child(el().size(3.0, 3.0).radius(1.5).fill(dot))
-            .child(el().size(16.0, 2.5).radius(1.25).fill(c.layer_03))
-    };
-    el().size(w, h)
-        .fill(c.bg_base)
-        .child(el().absolute(0.0, 0.0).size(side, h).fill(c.bg_deep))
-        .child(el().absolute(side, 0.0).size(1.0, h).fill(c.border_muted))
-        .child(
-            el().absolute(6.0, 8.0)
-                .size(side - 12.0, 6.0)
-                .radius(3.0)
-                .border(1.0, c.border_base),
-        )
-        .child(bar(6.0, 20.0, side - 12.0, 5.0, c.layer_03))
-        .child(bar(6.0, 29.0, side - 12.0, 5.0, c.layer_03))
-        .child(bar(6.0, 38.0, side - 12.0, 5.0, c.layer_03))
-        .child(bar(side + 40.0, 10.0, 34.0, 7.0, c.layer_03))
-        .child(bar(side + 10.0, 26.0, 46.0, 4.0, c.layer_02))
-        .child(bar(side + 10.0, 34.0, 32.0, 4.0, c.layer_02))
-        .child(
-            el().absolute(w - 38.0, 8.0)
-                .size(30.0, 32.0)
-                .radius(4.0)
-                .fill(c.layer_01)
-                .border(1.0, c.border_muted)
-                .child(status(5.0, c.success.fg))
-                .child(status(14.0, c.info.fg))
-                .child(status(23.0, c.warning.fg)),
-        )
-        .child(
-            row()
-                .absolute(side + 8.0, h - 19.0)
-                .size(w - side - 16.0, 12.0)
-                .px(4.0)
-                .center_y()
-                .radius(6.0)
-                .fill(c.layer_01)
-                .border(1.0, c.border_muted)
-                .child(el().size(24.0, 2.5).radius(1.25).fill(c.layer_03))
-                .child(spacer())
-                .child(el().size(6.0, 6.0).radius(3.0).fill(c.bg_accent)),
-        )
-}
-
-/// A titled card of rows with hairlines between them, as T3 Code's and OpenCode's settings
-/// have them.
+/// A titled list of settings separated by hairlines.
 pub fn section(k: &Kit, key: &str, heading: &str, rows: Vec<El>) -> El {
     let n = rows.len();
     let card = rows.into_iter().enumerate().fold(
-        col()
-            .key(format!("{key}-card"))
-            .w_full()
-            .radius(8.0)
-            .fill(k.c.layer_01)
-            .border(1.0, k.c.border_muted)
-            .px(16.0),
+        col().key(format!("{key}-card")).w_full(),
         |card, (i, r)| {
             let card = card.child(r);
             if i + 1 < n {

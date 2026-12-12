@@ -6,6 +6,8 @@ use super::*;
 type Scene = (&'static str, fn(&mut State));
 
 pub(super) const SCENES: &[Scene] = &[
+    ("harbor", |s| harbor_scene(s, Scheme::Light)),
+    ("harbor-dark", |s| harbor_scene(s, Scheme::Dark)),
     ("ready", |s| sample_scene(s, None)),
     ("no-selection", |s| {
         sample_scene(s, None);
@@ -64,7 +66,7 @@ pub(super) const SCENES: &[Scene] = &[
     }),
     ("settings-anthropic-key", |s| {
         sample_scene(s, None);
-        s.modal = Modal::Settings;
+        s.modal = Modal::Settings(None);
         s.settings_page = Page::Accounts;
         s.accounts = Accounts::Known(sbx::Accounts::from([(Service::OpenAi, "oauth".into())]));
         s.key_entry = Some((Service::Anthropic, TextEdit::new("sk-ant-not-a-real-key")));
@@ -92,47 +94,47 @@ pub(super) const SCENES: &[Scene] = &[
             cli: "/Applications/Rex.app/rex".into(),
         });
         s.open_in = OpenIn::Rex;
-        s.modal = Modal::Settings;
+        s.modal = Modal::Settings(None);
         s.accounts = Accounts::Known(sbx::Accounts::new());
     }),
     ("settings-key", |s| {
         sample_scene(s, None);
-        s.modal = Modal::Settings;
+        s.modal = Modal::Settings(None);
         s.settings_page = Page::Accounts;
         s.accounts = Accounts::Known(sbx::Accounts::new());
         s.key_entry = Some((Service::OpenAi, TextEdit::new("sk-proj-not-a-real-key")));
     }),
     ("settings-accounts-failed", |s| {
         sample_scene(s, None);
-        s.modal = Modal::Settings;
+        s.modal = Modal::Settings(None);
         s.settings_page = Page::Accounts;
         s.accounts = Accounts::Failed("sbx secret ls didn't finish within 15 seconds.".into());
     }),
     ("settings-appearance", |s| {
         sample_scene(s, None);
-        s.modal = Modal::Settings;
+        s.modal = Modal::Settings(None);
         s.settings_page = Page::Appearance;
     }),
     ("settings-appearance-dark", |s| {
         sample_scene(s, None);
-        s.modal = Modal::Settings;
+        s.modal = Modal::Settings(None);
         s.settings_page = Page::Appearance;
         s.scheme = Scheme::Dark;
     }),
     ("settings-shortcuts", |s| {
         sample_scene(s, None);
-        s.modal = Modal::Settings;
+        s.modal = Modal::Settings(None);
         s.settings_page = Page::Shortcuts;
     }),
     ("settings-accounts", |s| {
         sample_scene(s, None);
-        s.modal = Modal::Settings;
+        s.modal = Modal::Settings(None);
         s.settings_page = Page::Accounts;
         s.accounts = Accounts::Known(sbx::Accounts::new());
     }),
     ("settings-signed-in", |s| {
         sample_scene(s, None);
-        s.modal = Modal::Settings;
+        s.modal = Modal::Settings(None);
         s.settings_page = Page::Accounts;
         s.accounts = Accounts::Known(sbx::Accounts::from([(Service::OpenAi, "oauth".into())]));
     }),
@@ -253,15 +255,18 @@ pub(super) const SCENES: &[Scene] = &[
     ("ports-stopped", |s| sample_scene(s, Some("codex-pail"))),
     ("ports-publishing", |s| {
         sample_scene(s, None);
+        s.modal = Modal::Publish;
         s.port_entry = TextEdit::new("8080:3000");
         s.port_busy = s.selected.clone();
     }),
     ("ports-wrong", |s| {
         sample_scene(s, None);
+        s.modal = Modal::Publish;
         s.port_entry = TextEdit::new("web");
     }),
     ("ports-failed", |s| {
         sample_scene(s, None);
+        s.modal = Modal::Publish;
         s.port_entry = TextEdit::new("3000");
         s.port_error = s
             .selected
@@ -274,7 +279,7 @@ pub(super) const SCENES: &[Scene] = &[
         let mut blocked = policy::sample_log(jiff::Timestamp::now()).blocked(None);
         blocked[0].standing = policy::Standing::Refused;
         blocked[2].standing = policy::Standing::Allowed;
-        s.allow_choice = Some((name.clone(), blocked[0].target.clone()));
+        s.modal = Modal::Allow(blocked[0].target.clone(), policy::Scope::Sandbox);
         s.blocked.set(&name, Ok(blocked));
     }),
     ("workspace-missing-running", |s| {
@@ -329,4 +334,23 @@ pub(super) fn missing_workspace(s: &mut State, name: &str) {
 fn new_form(s: &mut State) -> &mut Draft {
     s.modal = Modal::NewSandbox(Draft::new(s.host));
     s.draft_mut().expect("just opened")
+}
+
+/// A typical suggested name and a short path, alongside the long-name stress case in `ready`.
+fn harbor_scene(s: &mut State, scheme: Scheme) {
+    sample_scene(s, None);
+    s.scheme = scheme;
+    if let Inventory::Loaded(rows) = &mut s.inventory {
+        let sb = &mut rows[0];
+        sb.name = "codex-still-web".into();
+        sb.workspaces = vec!["/Users/dev/code/still-web".into()];
+        s.selected = Some(sb.name.clone());
+        s.ports.set(
+            &sb.name,
+            Ok(sandbox::sample_ports(&sandbox::samples()[0].name)),
+        );
+        let mut blocked = policy::sample_log(jiff::Timestamp::now()).blocked(None);
+        blocked.truncate(2);
+        s.blocked.set(&sb.name, Ok(blocked));
+    }
 }

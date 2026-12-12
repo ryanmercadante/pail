@@ -217,7 +217,7 @@ fn stop_runs_sbx_then_shows_the_sandbox_stopped_and_open_starts_it_again() {
     assert!(rt.find("detail-stop").is_none(), "nothing left to stop");
     assert_eq!(
         text_of(&rt, "detail-open/label").as_deref(),
-        Some("Open in Terminal")
+        Some("Start in Terminal")
     );
 
     // Open starts it again: sbx run does that.

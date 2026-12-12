@@ -9,6 +9,7 @@ mod create;
 mod latest;
 mod listing;
 mod menu;
+mod network;
 mod policy_log;
 mod port;
 mod preferences;
@@ -24,10 +25,10 @@ use std::path::{Path, PathBuf};
 use rune::machine::{Attempt, Seq};
 use rune::prefs::Prefs;
 use rune::{
-    AboutPanel, AppHandle, AppSpec, Chrome, Cx, El, FileDialogOptions, Icon, Key, KeyEvent,
-    MenuItem, Mods, TextEdit, Tx, WakeKey, col, row, text,
+    AboutPanel, AppHandle, AppSpec, Chrome, Cx, El, FileDialogOptions, Key, KeyEvent, MenuItem,
+    Mods, TextEdit, Tx, WakeKey, col, row, text,
 };
-use rune_kit::shell::{PaneState, Sidebar, SidebarRow, SplitView};
+use rune_kit::shell::{PaneState, Sidebar, SplitView};
 use rune_kit::{IconButton, IconButtonVariant, Kit};
 
 use crate::agent::{Agent, Service};
@@ -37,8 +38,8 @@ use crate::env_file;
 use crate::policy;
 use crate::sandbox::{self, Port, Request, Sandbox};
 use crate::ui::{
-    accounts, blocked, detail, inventory, new_sandbox, ports, remove, settings, setup, shortcuts,
-    status,
+    accounts, blocked, detail, harbor, inventory, new_sandbox, ports, remove, settings, setup,
+    shortcuts, status,
 };
 use accounts::Accounts;
 use inventory::{Inventory, Trouble};
@@ -132,6 +133,8 @@ const SBX: Backend = Backend {
 struct State {
     /// Kept in points, so resizing the window leaves the sidebar's width alone.
     sidebar: PaneState,
+    search: TextEdit,
+    hosts_collapsed: bool,
     /// By name, so a selection can outlive a refresh of the list.
     selected: Option<String>,
     cli: Cli,
@@ -167,8 +170,6 @@ struct State {
     ports: Latest<Vec<Port>>,
     /// The selected sandbox's blocked hosts, as `sbx policy log` and `sbx policy check` last said.
     blocked: Latest<Vec<policy::Blocked>>,
-    /// The sandbox, and the host as logged, whose Allow is asking which sandboxes it's for.
-    allow_choice: Option<(String, String)>,
     /// The sandbox, and the host, sbx is adding an allow rule for. One at a time.
     allow_busy: Option<(String, String)>,
     /// The sandbox and host the last Allow failed for, and why.
@@ -227,8 +228,12 @@ struct State {
 enum Modal {
     None,
     NewSandbox(Draft),
-    Settings,
+    /// A draft is kept here while setting up its agent account.
+    Settings(Option<Draft>),
     Remove(remove::Removal),
+    Publish,
+    Unpublish(Port),
+    Allow(String, policy::Scope),
 }
 
 impl Modal {
@@ -241,7 +246,7 @@ impl Modal {
         let waiting = match self {
             Modal::NewSandbox(draft) => draft.creating,
             Modal::Remove(removal) => removal.removing,
-            Modal::Settings | Modal::None => false,
+            _ => false,
         };
         if !waiting {
             *self = Modal::None
@@ -265,7 +270,7 @@ impl State {
 
     fn draft_mut(&mut self) -> Option<&mut Draft> {
         match &mut self.modal {
-            Modal::NewSandbox(draft) => Some(draft),
+            Modal::NewSandbox(draft) | Modal::Settings(Some(draft)) => Some(draft),
             _ => None,
         }
     }
@@ -286,7 +291,7 @@ impl State {
     }
 
     fn settings_open(&self) -> bool {
-        matches!(self.modal, Modal::Settings)
+        matches!(self.modal, Modal::Settings(_))
     }
 }
 
@@ -360,7 +365,7 @@ fn app_with(backend: Backend) -> rune::App<State> {
         // `App::init` below builds the state, since it needs the app's handle.
         ..AppSpec::new(
             "Pail",
-            (900.0, 600.0),
+            (900.0, 664.0),
             || unreachable!("App::init builds the state"),
             view,
         )
@@ -368,7 +373,7 @@ fn app_with(backend: Backend) -> rune::App<State> {
     // Content runs under the title bar; the traffic lights sit in the sidebar's top-left corner.
     let chrome = Chrome {
         full_size_content: true,
-        traffic_lights: Some((16.0, 25.0)),
+        traffic_lights: Some((16.0, 17.0)),
         drag_regions: true,
     };
     let app = rune::App::new(spec).chrome(chrome);
@@ -380,6 +385,8 @@ fn app_with(backend: Backend) -> rune::App<State> {
             handle.set_color_scheme(scheme.native());
             State {
                 sidebar: PaneState::new(SIDEBAR_DEFAULT).range(SIDEBAR_MIN, SIDEBAR_MAX),
+                search: TextEdit::default(),
+                hosts_collapsed: false,
                 selected: None,
                 cli: Cli::Checking,
                 inventory: Inventory::Loading,
@@ -397,7 +404,6 @@ fn app_with(backend: Backend) -> rune::App<State> {
                 stop_failed: None,
                 ports: Latest::default(),
                 blocked: Latest::default(),
-                allow_choice: None,
                 allow_busy: None,
                 allow_error: None,
                 port_entry: TextEdit::default(),

@@ -31,7 +31,6 @@ fn list_blocked(s: &mut State, again: bool) {
         return;
     };
     if changed {
-        s.allow_choice = None;
         s.allow_error = None;
     }
     let (log, check) = (s.backend.policy_log, s.backend.policy_check);
@@ -50,13 +49,9 @@ fn list_blocked(s: &mut State, again: bool) {
 /// Allow…: asks which sandboxes to allow `target`, as logged, for.
 pub(super) fn ask_allow(s: &mut State, target: &str) {
     if s.allow_busy.is_none() {
-        s.allow_choice = s.selected.clone().map(|name| (name, target.to_owned()));
+        s.modal = Modal::Allow(target.to_owned(), Scope::Sandbox);
         s.allow_error = None;
     }
-}
-
-pub(super) fn cancel_allow(s: &mut State) {
-    s.allow_choice = None;
 }
 
 /// This Sandbox or Every Sandbox: adds a rule allowing `target` for the selected sandbox or every
@@ -87,7 +82,6 @@ pub(super) fn allow_host(s: &mut State, target: &str, scope: Scope, _: &mut Tx) 
         return;
     }
     let (allow, target) = (s.backend.allow_host, target.to_owned());
-    s.allow_choice = None;
     s.allow_error = None;
     s.allow_busy = Some((name.clone(), target.clone()));
     let work = {

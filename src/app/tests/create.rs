@@ -74,7 +74,7 @@ fn a_folder_with_spaces_fills_in_the_form() {
         "an empty name takes the suggestion"
     );
     assert_eq!(
-        text_of(&rt, "new-command/value").as_deref(),
+        text_of(&rt, "new-command/content/value").as_deref(),
         Some("sbx create --name codex-my-website codex '/Users/dev/code/My Website'")
     );
     assert_shows(&rt, &samples()[0]);
@@ -89,7 +89,7 @@ fn a_name_typed_first_is_kept_when_a_folder_is_chosen() {
     choose_in(&mut rt, Some("/Users/dev/code/site"));
     assert_eq!(rt.state.draft().unwrap().name.text, "my-box");
     assert_eq!(
-        text_of(&rt, "new-command/value").as_deref(),
+        text_of(&rt, "new-command/content/value").as_deref(),
         Some("sbx create --name my-box codex /Users/dev/code/site")
     );
 }
@@ -107,7 +107,7 @@ fn the_name_is_checked() {
             .any(|e| e.text.as_deref() == Some("A sandbox named codex-pail already exists."))
     );
     assert_eq!(
-        text_of(&rt, "new-command/value").as_deref(),
+        text_of(&rt, "new-command/content/value").as_deref(),
         Some("sbx create --name codex-pail codex /Users/dev/code/site")
     );
 }
@@ -259,7 +259,7 @@ fn more_options_starts_closed_and_changes_nothing_by_being_opened() {
     click(&mut rt, "new-more/trigger");
     assert!(rt.state.draft().unwrap().more, "a click opens it");
     assert_eq!(
-        text_of(&rt, "new-command/value").as_deref(),
+        text_of(&rt, "new-command/content/value").as_deref(),
         Some("sbx create --name codex-site codex /Users/dev/code/site"),
         "opening it changes nothing in the command"
     );
@@ -574,7 +574,7 @@ fn picking_shell_creates_a_sandbox_with_no_agent_and_no_account_to_set_up() {
         Some("No agent: Open gives you a bash shell in the workspace.")
     );
     assert_eq!(
-        text_of(&rt, "new-command/value").as_deref(),
+        text_of(&rt, "new-command/content/value").as_deref(),
         Some("sbx create --name shell-site shell /Users/dev/code/site")
     );
     click(&mut rt, "new-create");
@@ -628,7 +628,7 @@ fn picking_claude_code_creates_a_claude_sandbox_named_for_it() {
         "the suggestion follows the agent"
     );
     assert_eq!(
-        text_of(&rt, "new-command/value").as_deref(),
+        text_of(&rt, "new-command/content/value").as_deref(),
         Some("sbx create --name claude-site claude /Users/dev/code/site")
     );
     click(&mut rt, "new-create");
@@ -680,7 +680,7 @@ fn extra_folders_are_added_set_and_removed_before_create_passes_them() {
     click(&mut rt, "new-extra-mode-1/segment1");
     click(&mut rt, "new-extra-remove-2");
     assert_eq!(
-        text_of(&rt, "new-command/value").as_deref(),
+        text_of(&rt, "new-command/content/value").as_deref(),
         Some(
             "sbx create --name codex-site codex /Users/dev/code/site '/Users/dev/My Docs:ro' /Users/dev/out"
         )
@@ -744,7 +744,7 @@ fn clone_mode_is_offered_only_for_a_git_repository() {
     choose_in(&mut rt, Some("/Users/dev/code/repo"));
     click(&mut rt, "new-clone");
     assert_eq!(
-        text_of(&rt, "new-command/value").as_deref(),
+        text_of(&rt, "new-command/content/value").as_deref(),
         Some("sbx create --name codex-repo --clone codex /Users/dev/code/repo")
     );
     assert!(
@@ -758,7 +758,7 @@ fn clone_mode_is_offered_only_for_a_git_repository() {
     // Another folder that isn't a repository leaves clone mode out, and a repository brings it back.
     choose_in(&mut rt, Some("/Users/dev/code/notes"));
     assert_eq!(
-        text_of(&rt, "new-command/value").as_deref(),
+        text_of(&rt, "new-command/content/value").as_deref(),
         Some("sbx create --name codex-notes codex /Users/dev/code/notes")
     );
     choose_in(&mut rt, Some("/Users/dev/code/repo"));
@@ -832,7 +832,7 @@ fn cpus_and_memory_are_checked_against_this_mac_before_create_passes_them() {
     });
     settle(&mut rt);
     assert_eq!(
-        text_of(&rt, "new-command/value").as_deref(),
+        text_of(&rt, "new-command/content/value").as_deref(),
         Some("sbx create --name codex-site --cpus 4 --memory 6g codex /Users/dev/code/site")
     );
     click(&mut rt, "new-create");
@@ -920,7 +920,7 @@ fn env_files_show_their_names_never_their_values_and_go_to_sbx_by_path() {
     click(&mut rt, "new-env-remove-1");
     let name = rt.state.draft().unwrap().name.text.clone();
     assert_eq!(
-        text_of(&rt, "new-command/value"),
+        text_of(&rt, "new-command/content/value"),
         Some(format!(
             "sbx create --name {name} --env-file {} codex {}",
             crate::cli::shell::quoted(env.to_str().unwrap()),
@@ -1008,4 +1008,27 @@ fn a_slow_env_file_is_read_without_holding_up_the_window() {
     drop(hold);
     wait_until(&mut rt, |s| s.draft().is_none());
     assert_eq!(MADE.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn account_setup_returns_to_the_same_draft_and_preview() {
+    let mut rt = runtime((900.0, 800.0));
+    wait_until(&mut rt, |s| account(s, Service::OpenAi) == Account::Missing);
+    open_new_sandbox(&mut rt);
+    rt.paste("harbor-test");
+    settle(&mut rt);
+    choose_in(&mut rt, Some("/Users/dev/code/site"));
+    click(&mut rt, "new-command/trigger");
+    assert!(rt.state.draft().unwrap().command_hidden);
+    click(&mut rt, "new-accounts");
+    assert_eq!(text_of(&rt, "settings-crumb").as_deref(), Some("Accounts"));
+    click(&mut rt, "settings-done");
+    let draft = rt.state.draft().unwrap();
+    assert_eq!(draft.name.text, "harbor-test");
+    assert!(draft.command_hidden);
+    click(&mut rt, "new-command/trigger");
+    assert_eq!(
+        text_of(&rt, "new-command/content/value").as_deref(),
+        Some("sbx create --name harbor-test codex /Users/dev/code/site")
+    );
 }

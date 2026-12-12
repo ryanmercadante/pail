@@ -2,36 +2,271 @@
 //! answers to.
 
 use super::*;
+use rune::{ScrollSpec, spacer};
+use rune_kit::{
+    Button, ButtonVariant, TextInput,
+    shell::{SidebarToggle, Toolbar},
+};
 
-pub(super) const SIDEBAR_DEFAULT: f32 = 240.0;
-pub(super) const SIDEBAR_MIN: f32 = 160.0;
-pub(super) const SIDEBAR_MAX: f32 = 420.0;
+pub(super) const SIDEBAR_DEFAULT: f32 = 242.0;
+pub(super) const SIDEBAR_MIN: f32 = 200.0;
+pub(super) const SIDEBAR_MAX: f32 = 340.0;
 /// The detail card never gets narrower than this.
-pub(super) const DETAIL_MIN: f32 = 240.0;
+pub(super) const DETAIL_MIN: f32 = 328.0;
 /// Window background showing around the detail card.
-pub(super) const INSET: f32 = 8.0;
+pub(super) const INSET: f32 = 0.0;
 /// Rune's shell doesn't squeeze the sidebar for a narrow window, so the window itself can't get
 /// narrower than the widest sidebar plus the narrowest card.
 pub(super) const MIN_WINDOW: (f32, f32) = (SIDEBAR_MAX + DETAIL_MIN + INSET, 400.0);
 
-/// Settings' icon: two sliders.
-pub(super) static SETTINGS_ICON: Icon = Icon {
-    name: "pail-gear",
-    view: 16.0,
-    body: r#"<path d="M12.78 6.54 L14.43 6.52 L14.43 9.48 L12.78 9.46 L12.41 10.35 L13.6 11.5 L11.5 13.6 L10.35 12.41 L9.46 12.78 L9.48 14.43 L6.52 14.43 L6.54 12.78 L5.65 12.41 L4.5 13.6 L2.4 11.5 L3.59 10.35 L3.22 9.46 L1.57 9.48 L1.57 6.52 L3.22 6.54 L3.59 5.65 L2.4 4.5 L4.5 2.4 L5.65 3.59 L6.54 3.22 L6.52 1.57 L9.48 1.57 L9.46 3.22 L10.35 3.59 L11.5 2.4 L13.6 4.5 L12.41 5.65Z" stroke="currentColor" stroke-linejoin="round"/><circle cx="8" cy="8" r="2" stroke="currentColor"/>"#,
-};
+/// Keep the actual sbx name as the selection and action key, even for a suggested name.
+fn display_name(sb: &Sandbox) -> &str {
+    if let Some(folder) = sb.workspaces.first().map(Path::new)
+        && let Some(agent) = Agent::from_id(&sb.agent)
+        && sb.name == new_sandbox::suggested_name(agent, folder)
+        && let Some(name) = folder.file_name().and_then(|f| f.to_str())
+    {
+        return name;
+    }
+    &sb.name
+}
 
-/// New Sandbox's icon: a pencil over an open square, as compose buttons draw it.
-pub(super) static NEW_ICON: Icon = Icon {
-    name: "pail-new",
-    view: 16.0,
-    body: r#"<path d="M7.5 2.5H4A1.5 1.5 0 0 0 2.5 4v8A1.5 1.5 0 0 0 4 13.5h8a1.5 1.5 0 0 0 1.5-1.5V8.5" stroke="currentColor" stroke-linecap="round"/><path d="M11.9 2.1a1.3 1.3 0 0 1 1.9 1.9L8.4 9.4 6 10l.6-2.4z" stroke="currentColor" stroke-linejoin="round"/>"#,
-};
+pub(super) fn visible(s: &State) -> impl Iterator<Item = &Sandbox> {
+    let query = s.search.text.trim().to_lowercase();
+    rows(s).iter().filter(move |sb| {
+        query.is_empty()
+            || sb.name.to_lowercase().contains(&query)
+            || sb
+                .workspaces
+                .iter()
+                .any(|p| p.to_lowercase().contains(&query))
+            || sb.agent.to_lowercase().contains(&query)
+            || Agent::from_id(&sb.agent).is_some_and(|a| a.label().to_lowercase().contains(&query))
+    })
+}
+
+fn select(s: &mut State, name: Option<String>, tx: &mut Tx) {
+    if let Some(name) = &name {
+        tx.scroll_into_view(name.clone());
+    }
+    if name != s.selected {
+        s.selected = name;
+        s.hosts_collapsed = false;
+        tx.scroll_to_instant("details-scroll", 0.0, 0.0);
+        start_card(s);
+    }
+}
+
+fn filter_changed(s: &mut State, tx: &mut Tx) {
+    // Clearing a search keeps the sandbox the user just found selected.
+    let name = if s.search.text.trim().is_empty() && selected(s).is_some() {
+        s.selected.clone()
+    } else {
+        visible(s).next().map(|sb| sb.name.clone())
+    };
+    select(s, name, tx);
+}
+
+fn clear_search(s: &mut State, tx: &mut Tx) {
+    s.search = TextEdit::default();
+    filter_changed(s, tx);
+}
+
+fn search(s: &State, k: &Kit) -> El {
+    let input = TextInput::new(&s.search)
+        .label("Find a sandbox")
+        .placeholder("Find a sandbox")
+        .leading_icon(k.glyph.search)
+        .width(None)
+        .height(34.0);
+    let input = if s.search.text.is_empty() {
+        input
+    } else {
+        input.clear_button()
+    };
+    input
+        .on_edit(|s: &mut State| &mut s.search)
+        .on_change(filter_changed)
+        .on_submit(open_session)
+        .on_key(|s: &mut State, ev: &KeyEvent, tx: &mut Tx| match ev.key {
+            Key::Escape => {
+                clear_search(s, tx);
+                true
+            }
+            Key::Up => step_selection(s, -1, tx),
+            Key::Down => step_selection(s, 1, tx),
+            _ => false,
+        })
+        .build(k)
+        .key("sandbox-search")
+}
+
+fn sidebar(s: &State, k: &Kit) -> El {
+    let matches: Vec<_> = visible(s).collect();
+    let mut list = Sidebar::new()
+        .label("Sandboxes")
+        .row_gap(2.0)
+        .header_gap(14.0)
+        .header_padding(10.0, 6.0);
+    if let Cli::Ready { version, .. } = &s.cli {
+        list = list
+            .header(row().w_full().px(6.0).child(search(s, k)))
+            .header(
+                row()
+                    .w_full()
+                    .px(12.0)
+                    .child(
+                        text("Sandboxes")
+                            .font(k.ty.small_medium)
+                            .color(k.c.text_muted),
+                    )
+                    .child(spacer())
+                    .child(
+                        text(matches.len().to_string())
+                            .font(k.ty.small)
+                            .color(k.c.text_muted),
+                    ),
+            )
+            .footer(
+                row()
+                    .w_full()
+                    .center_y()
+                    .pt(6.0)
+                    .pr(6.0)
+                    .border_sides([1.0, 0.0, 0.0, 0.0], k.c.border_muted)
+                    .child(settings_button(k))
+                    .child(spacer())
+                    .child(
+                        text(format!("sbx {version}"))
+                            .key("cli-version")
+                            .font(k.ty.small)
+                            .color(k.c.text_faint),
+                    ),
+            );
+    } else {
+        list = list.footer(row().child(settings_button(k)));
+    }
+    for &sb in &matches {
+        let active = s.selected.as_ref() == Some(&sb.name);
+        let status = if s.stopping.contains(&sb.name) {
+            "stopping"
+        } else {
+            &sb.status
+        };
+        let name = sb.name.clone();
+        let agent = Agent::from_id(&sb.agent).map_or(sb.agent.as_str(), |a| a.label());
+        let item = row()
+            .key(name.clone())
+            .label(format!("{name}, {agent}, {status}"))
+            .help(name.clone())
+            .focusable(true)
+            .focus_selected(active)
+            .on_press_tx(move |s: &mut State, tx| select(s, Some(name.clone()), tx))
+            .w_full()
+            .h(60.0)
+            .center_y()
+            .px(10.0)
+            .gap(10.0)
+            .radius(10.0)
+            .child(harbor::folder(&sb.name, k))
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(3.0)
+                    .child(
+                        text(display_name(sb).to_owned())
+                            .key("label")
+                            .font(harbor::heading(k, 15.0))
+                            .color(if active {
+                                k.c.text_accent
+                            } else {
+                                k.c.text_base
+                            })
+                            .truncate()
+                            .w_full(),
+                    )
+                    .child(
+                        row()
+                            .w_full()
+                            .gap(6.0)
+                            .center_y()
+                            .child(
+                                text(agent.to_owned())
+                                    .font(k.ty.small)
+                                    .color(k.c.text_muted)
+                                    .truncate()
+                                    .shrink()
+                                    .min_w(0.0),
+                            )
+                            .child(status::badge(status, k)),
+                    ),
+            );
+        list = list.child(k.interactive(if active { item.fill(k.c.pressed) } else { item }));
+    }
+    if !s.search.text.trim().is_empty() && matches.is_empty() {
+        list = list.child(
+            text("No matches")
+                .key("search-empty")
+                .px(12.0)
+                .py(8.0)
+                .font(k.ty.ui)
+                .color(k.c.text_muted),
+        );
+    }
+    list.build(k)
+}
+
+fn settings_button(k: &Kit) -> El {
+    Button::new("Settings")
+        .icon(&harbor::SETTINGS)
+        .variant(ButtonVariant::GhostMuted)
+        .help("Settings (⌘,)")
+        .on_press_tx(open_settings)
+        .build(k)
+        .key("settings-button")
+}
+
+fn toolbar(s: &State, k: &Kit) -> Toolbar {
+    let mut bar = Toolbar::new().leading(
+        text("Sandbox details")
+            .pl(12.0)
+            .shrink()
+            .min_w(0.0)
+            .truncate()
+            .font(k.ty.ui_medium)
+            .color(k.c.text_muted),
+    );
+    if !s.sidebar.is_open() {
+        bar = bar.trailing(settings_button(k));
+    }
+    bar = bar.trailing(
+        IconButton::new(&harbor::REFRESH)
+            .variant(IconButtonVariant::GhostMuted)
+            .label("Refresh")
+            .help("Refresh (⌘R)")
+            .disabled(matches!(s.cli, Cli::Checking))
+            .on_press(|s: &mut State| refresh(s))
+            .build(k)
+            .key("refresh-button"),
+    );
+    if matches!(s.cli, Cli::Ready { .. }) {
+        bar = bar.trailing(
+            Button::new("New Sandbox")
+                .icon(&harbor::PLUS)
+                .help("New Sandbox (⌘N)")
+                .on_press_tx(new_sandbox)
+                .build(k)
+                .key("new-sandbox-button"),
+        );
+    }
+    bar
+}
 
 /// Moves the selection `by` rows, stopping at the ends, or selects the first row when none is,
 /// and scrolls it into view. False when there are no rows to move through.
 pub(super) fn step_selection(s: &mut State, by: isize, tx: &mut Tx) -> bool {
-    let rows = rows(s);
+    let rows: Vec<_> = visible(s).collect();
     if rows.is_empty() {
         return false;
     }
@@ -44,9 +279,7 @@ pub(super) fn step_selection(s: &mut State, by: isize, tx: &mut Tx) -> bool {
         None => 0,
     };
     let name = rows[next].name.clone();
-    tx.scroll_into_view(name.clone());
-    s.selected = Some(name);
-    start_card(s);
+    select(s, Some(name), tx);
     true
 }
 
@@ -58,7 +291,14 @@ pub(super) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     match s.modal {
         // Their own controls take keys.
-        Modal::Settings | Modal::Remove(_) => return false,
+        Modal::Settings(_) | Modal::Remove(_) => return false,
+        Modal::Publish | Modal::Unpublish(_) | Modal::Allow(..) => {
+            if ev.key == Key::Escape && s.port_busy.is_none() {
+                network::cancel(s);
+                return true;
+            }
+            return false;
+        }
         // Esc closes the form, also from its name field; not while creating, which
         // `Modal::close` waits for.
         Modal::NewSandbox(_) => {
@@ -82,85 +322,16 @@ pub(super) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
 
 pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     menu::sync(s);
-    let k = Kit::neutral(s.scheme.dark(cx.system_dark()));
-    let mut sidebar = rows(s)
-        .iter()
-        .fold(Sidebar::new().label("Sandboxes"), |list, sb| {
-            let name = sb.name.clone();
-            let select = name.clone();
-            let shown = if s.stopping.contains(&name) {
-                "stopping"
-            } else {
-                sb.status.as_str()
-            };
-            let row = SidebarRow::new(name.clone())
-                .trailing(status::badge(shown, &k))
-                .selected(s.selected.as_deref() == Some(name.as_str()))
-                .on_select(move |s: &mut State, _: &mut Tx| {
-                    s.selected = Some(select.clone());
-                    start_card(s);
-                    cancel_new_sandbox(s);
-                });
-            list.child(row.build(&k).key(name))
-        });
+    let k = harbor::kit(s.scheme.dark(cx.system_dark()));
+    let width = cx.window_size().0
+        - if s.sidebar.is_open() {
+            s.sidebar.width()
+        } else {
+            0.0
+        };
     let mut layer = Vec::new();
     let card = match &s.cli {
-        Cli::Ready { version, .. } => {
-            sidebar = sidebar
-                .header(
-                    row()
-                        .w_full()
-                        .pl(8.0)
-                        .center_y()
-                        .child(
-                            text("Sandboxes")
-                                .font(k.ty.small_medium)
-                                .color(k.c.text_faint)
-                                .grow(1.0),
-                        )
-                        .child(
-                            IconButton::new(&NEW_ICON)
-                                .variant(IconButtonVariant::Ghost)
-                                .label("New Sandbox")
-                                .help("New Sandbox (⌘N)")
-                                .on_press_tx(new_sandbox)
-                                .build(&k)
-                                .key("new-sandbox-button"),
-                        ),
-                )
-                .footer(
-                    row()
-                        .w_full()
-                        .gap(8.0)
-                        .center_y()
-                        .child(
-                            col()
-                                .gap(2.0)
-                                .grow(1.0)
-                                .children(s.refresh_failed.as_ref().map(|message| {
-                                    text("Couldn't refresh")
-                                        .key("refresh-failed")
-                                        .font(k.ty.small)
-                                        .color(k.c.warning.fg)
-                                        .help(message.clone())
-                                }))
-                                .child(
-                                    text(format!("sbx {version}"))
-                                        .key("cli-version")
-                                        .font(k.ty.small)
-                                        .color(k.c.text_faint),
-                                ),
-                        )
-                        .child(
-                            IconButton::new(&SETTINGS_ICON)
-                                .variant(IconButtonVariant::Ghost)
-                                .label("Settings")
-                                .help("Settings (⌘,)")
-                                .on_press_tx(open_settings)
-                                .build(&k)
-                                .key("settings-button"),
-                        ),
-                );
+        Cli::Ready { .. } => {
             match &s.modal {
                 Modal::NewSandbox(draft) => new_sandbox::dialog(
                     draft,
@@ -170,6 +341,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                     &mut layer,
                     new_sandbox::Actions {
                         access: State::draft_mut,
+                        accounts_for_draft,
                         cancel: cancel_new_sandbox,
                         choose: choose_folder,
                         add_folder,
@@ -187,14 +359,17 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                         remove: remove_sandbox,
                     },
                 ),
-                // Settings shows with or without sbx, below.
-                Modal::Settings | Modal::None => {}
+                Modal::Publish | Modal::Unpublish(_) | Modal::Allow(..) => {
+                    network::dialog(s, &k, &mut layer)
+                }
+                Modal::Settings(_) | Modal::None => {}
             }
             match rows(s) {
                 [] => inventory::view(
                     &s.inventory,
                     &k,
                     inventory::Actions {
+                        new_sandbox,
                         reload: |s, _| refresh(s),
                         sign_in: docker_sign_in,
                         diagnose,
@@ -210,11 +385,24 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                             .map(|(_, why)| why.clone()),
                     },
                 ),
-                rows => {
-                    let sandbox = s
-                        .selected
-                        .as_deref()
-                        .and_then(|name| rows.iter().find(|r| r.name == name));
+                _ if !s.search.text.trim().is_empty() && visible(s).next().is_none() => col()
+                    .w_full()
+                    .min_h(270.0)
+                    .center()
+                    .gap(12.0)
+                    .child(
+                        text("No matching sandboxes")
+                            .font(harbor::heading(&k, 20.0))
+                            .color(k.c.text_base),
+                    )
+                    .child(
+                        Button::new("Clear search")
+                            .on_press_tx(clear_search)
+                            .build(&k)
+                            .key("clear-search"),
+                    ),
+                _ => {
+                    let sandbox = selected(s);
                     let failed = |failed: &Option<(String, String)>| {
                         failed
                             .as_ref()
@@ -223,6 +411,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                     };
                     detail::view(
                         sandbox,
+                        width,
                         &k,
                         detail::Open {
                             app: open_in(s).label(),
@@ -243,13 +432,15 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                                 sb,
                                 ports::Ports {
                                     list: s.ports.get(&sb.name),
-                                    entry: &s.port_entry,
                                     busy: s.port_busy.is_some(),
                                     stopping: s.stopping.contains(&sb.name),
-                                    error: failed(&s.port_error),
-                                    edit: port_entry,
-                                    publish: publish_port,
-                                    unpublish: unpublish_port,
+                                    error: if matches!(s.modal, Modal::Publish) {
+                                        None
+                                    } else {
+                                        failed(&s.port_error)
+                                    },
+                                    publish: network::publish,
+                                    unpublish: network::unpublish,
                                 },
                                 &k,
                             );
@@ -258,7 +449,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                                     list: s.blocked.get(&sb.name),
                                     now: jiff::Timestamp::now(),
                                     name: &sb.name,
-                                    choosing: held_for(&s.allow_choice, &sb.name),
+                                    collapsed: s.hosts_collapsed,
+                                    toggle: |s: &mut State| s.hosts_collapsed = !s.hosts_collapsed,
                                     allowing: held_for(&s.allow_busy, &sb.name),
                                     error: s
                                         .allow_error
@@ -266,8 +458,6 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                                         .filter(|(name, _, _)| *name == sb.name)
                                         .map(|(_, target, why)| (target.as_str(), why.as_str())),
                                     ask: ask_allow,
-                                    allow: allow_host,
-                                    cancel: cancel_allow,
                                 },
                                 &k,
                             );
@@ -310,6 +500,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         settings::dialog(
             settings::View {
                 page: s.settings_page,
+                back_to_draft: matches!(s.modal, Modal::Settings(Some(_))),
                 chosen: open_in(s),
                 rex_installed: s.rex.is_some(),
                 scheme: s.scheme,
@@ -323,16 +514,75 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             &mut layer,
         );
     }
-    let window = SplitView::new(card)
-        .sidebar(
-            &s.sidebar,
-            |s: &mut State| &mut s.sidebar,
-            sidebar.build(&k),
-        )
+    let main = col()
+        .w_full()
+        .min_h(0.0)
+        .border_sides([1.0, 0.0, 0.0, 0.0], k.c.border_muted)
+        .children(s.refresh_failed.as_ref().map(|msg| {
+            row()
+                .w_full()
+                .center_y()
+                .px(18.0)
+                .py(6.0)
+                .gap(10.0)
+                .fill(k.c.warning.bg)
+                .child(
+                    text("Couldn't refresh")
+                        .key("refresh-failed")
+                        .font(k.ty.small_medium)
+                        .color(k.c.warning.fg),
+                )
+                .child(
+                    text(msg.clone())
+                        .key("refresh-reason")
+                        .help(msg.clone())
+                        .font(k.ty.small)
+                        .color(k.c.text_muted)
+                        .truncate()
+                        .grow(1.0)
+                        .min_w(0.0),
+                )
+                .child(
+                    Button::new("Retry")
+                        .variant(ButtonVariant::Ghost)
+                        .on_press(|s: &mut State| refresh(s))
+                        .build(&k)
+                        .key("retry-refresh"),
+                )
+        }))
+        .child(
+            col()
+                .key("details-scroll")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .scroll(ScrollSpec::default())
+                .child(card),
+        );
+    let window = SplitView::new(main)
+        .sidebar(&s.sidebar, |s: &mut State| &mut s.sidebar, sidebar(s, &k))
+        .sidebar_padding(0.0, 8.0)
+        .sidebar_toggle(SidebarToggle::new().in_header())
+        .toolbar(toolbar(s, &k))
         .titlebar_inset(cx.titlebar_inset())
         .frame_inset(INSET)
         .toolbar_in_panel()
-        .build(&k);
+        .flat_main(true)
+        .build(&k)
+        .children(s.sidebar.is_open().then(|| {
+            row()
+                .key("brand")
+                .absolute(89.0, 11.0)
+                .gap(7.0)
+                .center_y()
+                .window_drag()
+                .child(harbor::logo())
+                .child(
+                    text("Pail")
+                        .font(harbor::heading(&k, 18.0))
+                        .color(k.c.text_base),
+                )
+        }));
     rune_kit::root(window, layer)
 }
 
