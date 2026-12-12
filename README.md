@@ -1,5 +1,7 @@
 # Pail
 
+[![CI](https://github.com/ryanmercadante/pail/actions/workflows/ci.yml/badge.svg)](https://github.com/ryanmercadante/pail/actions/workflows/ci.yml)
+
 A native macOS app for [Docker Sandboxes](https://docs.docker.com/ai/sandboxes/) (the `sbx` CLI).
 Pick a repo, start a coding agent in a sandbox, and come back tomorrow to reopen the same sandbox
 in two clicks.
