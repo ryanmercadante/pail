@@ -6,6 +6,8 @@ edition = "2024"
 publish = false
 
 [dependencies]
+# When sbx logged a request: RFC 3339 timestamps, compared and shown as "5 min ago".
+jiff = { version = "1.1.1", default-features = false, features = ["std"] }
 # Rune is pre-release: pin a dev rev, and keep every patch below on the same rev.
 # `native-file-dialog`: the macOS folder picker (NSOpenPanel) for New Sandbox.
 rune = { git = "https://github.com/anomalyco/rune", rev = "ed22520387e61be26f0c631ce08f2087a2ea3e75", features = ["native-file-dialog"] }

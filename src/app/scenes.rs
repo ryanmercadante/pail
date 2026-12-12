@@ -297,7 +297,9 @@ pub(super) fn sample_scene(s: &mut State, selected: Option<&str>) {
         s.selected = Some(name.into())
     }
     if let Some(name) = s.selected.clone() {
-        s.ports.set(&name, Ok(sandbox::sample_ports(&name)))
+        s.ports.set(&name, Ok(sandbox::sample_ports(&name)));
+        s.blocked
+            .set(&name, Ok(policy::sample_log(jiff::Timestamp::now())));
     }
 }
 

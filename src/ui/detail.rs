@@ -34,13 +34,14 @@ pub struct Stop<S> {
 /// The narrowest the name gets beside the buttons before they go under it.
 const TITLE_MIN: f32 = 220.0;
 
-/// `ports` is the sandbox's Ports section, from [`crate::ui::ports`].
+/// `sections` go under the sandbox's fields: its Ports, from [`crate::ui::ports`], and Blocked
+/// hosts, from [`crate::ui::blocked`].
 pub fn view<S: 'static>(
     sandbox: Option<&Sandbox>,
     k: &Kit,
     open: Open<S>,
     stop: Stop<S>,
-    ports: Option<El>,
+    sections: Vec<El>,
 ) -> El {
     let Some(s) = sandbox else {
         return row().w_full().h_full().center().child(
@@ -203,7 +204,7 @@ pub fn view<S: 'static>(
             Agent::from_id(&s.agent).map_or(s.agent.as_str(), |a| a.label()),
             k.c.text_base,
         ))
-        .children(ports)
+        .children(sections)
 }
 
 /// The workspace folder is gone from where sbx mounted it, and what to do: put it back, or

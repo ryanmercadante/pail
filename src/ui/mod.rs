@@ -2,6 +2,7 @@
 //! share. Views take what to show and which handlers to call; they don't change state themselves.
 
 pub mod accounts;
+pub mod blocked;
 pub mod detail;
 pub mod inventory;
 pub mod new_sandbox;

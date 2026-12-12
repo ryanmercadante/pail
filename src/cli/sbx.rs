@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use crate::agent::Service;
 use crate::cli::process::{self, last_lines, not_run};
+use crate::policy;
 use crate::sandbox::{Port, Request, Sandbox};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -228,6 +229,23 @@ fn remove_with(sbx: &Path, name: &str, timeout: Duration) -> Result<(), String> 
 }
 
 /// The ports published from the sandbox named `name`, bound or not.
+/// What the sandbox named `name` asked for over the network, allowed and blocked, as sbx's proxy
+/// logged it: every host, since sbx keeps one entry per host.
+pub fn policy_log(sbx: &Path, name: &str) -> Result<policy::Log, String> {
+    policy_log_with(sbx, name, TIMEOUT)
+}
+
+fn policy_log_with(sbx: &Path, name: &str, timeout: Duration) -> Result<policy::Log, String> {
+    let args = ["policy", "log", "--json", "--limit", "0", "--", name];
+    let out = match run(sbx, &args, timeout) {
+        Ok(out) if out.status.success() => out,
+        Ok(out) => return Err(from_the_error(failure(&out))),
+        Err(e) => return Err(not_run(sbx, e)),
+    };
+    serde_json::from_slice(&out.stdout)
+        .map_err(|e| not_understood("sbx policy log --json", &out.stdout, Some(e)))
+}
+
 pub fn ports(sbx: &Path, name: &str) -> Result<Vec<Port>, String> {
     ports_with(sbx, name, TIMEOUT)
 }
@@ -664,6 +682,27 @@ mod tests {
 ]"#;
 
     #[test]
+    fn reads_a_sandboxs_policy_log_through_the_cli() {
+        let d = Dir::new("policy-log");
+        let script = "#!/bin/sh\n[ \"$*\" = '--no-input policy log --json --limit 0 -- my-box' ] || exit 3\necho '{\"allowed\": [], \"blocked\": [{\"sandbox_id\": \"my-box\", \"host\": \"example.com:443\", \"reason\": \"No matching allow rule (default deny)\", \"count\": 2, \"last_seen\": \"2026-12-12T11:45:21.6-05:00\"}]}'\n";
+        let sbx = d.file("bin", "sbx", script, 0o755);
+        let log = policy_log_with(&sbx, "my-box", TIMEOUT).unwrap();
+        assert_eq!(log.blocked.len(), 1);
+        assert_eq!(log.blocked[0].host, "example.com:443");
+        assert_eq!(log.blocked[0].count, 2);
+        let refused = d.file(
+            "refused",
+            "sbx",
+            "#!/bin/sh\necho 'error: sandboxd is not running' >&2\nexit 1\n",
+            0o755,
+        );
+        assert_eq!(
+            policy_log_with(&refused, "my-box", TIMEOUT),
+            Err("error: sandboxd is not running".into())
+        );
+    }
+
+    #[test]
     fn parses_the_installed_clis_list() {
         let want = Sandbox {
             name: "opencode-learn-ai-coding-starter".into(),
@@ -671,6 +710,7 @@ mod tests {
             agent: "opencode".into(),
             workspaces: vec!["/Users/dev/learn-ai-coding-starter".into()],
             workspace_missing: false,
+            created_at: "2026-12-07T02:49:28Z".into(),
         };
         assert_eq!(parse_list(LS_ONE.as_bytes()).unwrap(), vec![want]);
     }

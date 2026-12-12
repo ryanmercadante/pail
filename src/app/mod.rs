@@ -9,6 +9,7 @@ mod create;
 mod latest;
 mod listing;
 mod menu;
+mod policy_log;
 mod port;
 mod preferences;
 mod scenes;
@@ -33,9 +34,11 @@ use crate::agent::{Agent, Service};
 use crate::cli::host::{self, Host};
 use crate::cli::{git, rex, sbx, session};
 use crate::env_file;
+use crate::policy;
 use crate::sandbox::{self, Port, Request, Sandbox};
 use crate::ui::{
-    accounts, detail, inventory, new_sandbox, ports, remove, settings, setup, shortcuts, status,
+    accounts, blocked, detail, inventory, new_sandbox, ports, remove, settings, setup, shortcuts,
+    status,
 };
 use accounts::Accounts;
 use inventory::{Inventory, Trouble};
@@ -50,6 +53,7 @@ use actions::*;
 use create::*;
 use latest::Latest;
 use listing::*;
+use policy_log::*;
 use port::*;
 use preferences::*;
 #[cfg(test)]
@@ -75,6 +79,8 @@ struct Backend {
     remove: fn(&Path, &str) -> Result<(), String>,
     /// `sbx port ls`, for one sandbox.
     ports: fn(&Path, &str) -> Result<Vec<Port>, String>,
+    /// `sbx policy log`, for one sandbox.
+    policy_log: fn(&Path, &str) -> Result<policy::Log, String>,
     /// `sbx port publish`, for one sandbox and spec.
     publish: fn(&Path, &str, &str) -> Result<(), String>,
     /// `sbx port unpublish`, for one of its ports.
@@ -105,6 +111,7 @@ const SBX: Backend = Backend {
     stop: sbx::stop,
     remove: sbx::remove,
     ports: sbx::ports,
+    policy_log: sbx::policy_log,
     publish: sbx::publish,
     unpublish: sbx::unpublish,
     accounts: sbx::accounts,
@@ -152,6 +159,8 @@ struct State {
     /// The published ports of a sandbox, the selected one unless it's just changed, as
     /// `sbx port ls` last said.
     ports: Latest<Vec<Port>>,
+    /// What `sbx policy log` last said for the selected sandbox.
+    blocked: Latest<policy::Log>,
     /// The port being typed for the selected sandbox.
     port_entry: TextEdit,
     /// The sandbox a port is being published or unpublished for. One change at a time.
@@ -298,6 +307,19 @@ fn open_in(s: &State) -> OpenIn {
     }
 }
 
+/// Asks sbx for what the selected sandbox's card shows that `sbx ls` doesn't: its ports and its
+/// blocked hosts, in place of any listings still out, as on selecting it.
+fn start_card(s: &mut State) {
+    start_ports(s);
+    start_blocked(s);
+}
+
+/// [`start_card`] after each listing of the sandboxes, except for listings still out.
+fn refresh_card(s: &mut State) {
+    refresh_ports(s);
+    refresh_blocked(s);
+}
+
 /// The selected sandbox, while it's listed.
 fn selected(s: &State) -> Option<&Sandbox> {
     s.selected
@@ -362,6 +384,7 @@ fn app_with(backend: Backend) -> rune::App<State> {
                 stopping: BTreeSet::new(),
                 stop_failed: None,
                 ports: Latest::default(),
+                blocked: Latest::default(),
                 port_entry: TextEdit::default(),
                 port_busy: None,
                 port_error: None,

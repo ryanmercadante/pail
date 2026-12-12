@@ -3,6 +3,7 @@
 
 mod account;
 mod actions;
+mod blocked;
 mod create;
 mod listing;
 mod menu_bar;
@@ -47,6 +48,7 @@ fn offline() -> Backend {
         stop: |_, _| Ok(()),
         remove: |_, _| Ok(()),
         ports: |_, _| Ok(Vec::new()),
+        policy_log: |_, _| Ok(crate::policy::Log::default()),
         publish: |_, _, _| Ok(()),
         unpublish: |_, _, _| Ok(()),
         accounts: |_| Ok(sbx::Accounts::new()),

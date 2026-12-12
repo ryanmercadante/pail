@@ -8,6 +8,7 @@ mod agent;
 mod app;
 mod cli;
 mod env_file;
+mod policy;
 mod sandbox;
 mod ui;
 

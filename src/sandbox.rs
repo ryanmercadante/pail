@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Deserializer};
 
-/// One entry of `sbx ls --json`. Fields Pail doesn't use yet (`id`, `mounts`, timestamps) are
+/// One entry of `sbx ls --json`. Fields Pail doesn't use yet (`id`, `mounts`, `last_used_at`) are
 /// ignored, and missing or `null` ones read as empty, so a newer `sbx` adding or dropping fields
 /// still lists.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -26,6 +26,9 @@ pub struct Sandbox {
     /// refuses the sandbox, running or not, until the folder is back.
     #[serde(default, deserialize_with = "null_as_empty")]
     pub workspace_missing: bool,
+    /// When sbx made it, in RFC 3339: `2026-12-12T16:45:19Z`.
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub created_at: String,
 }
 
 impl Sandbox {
@@ -186,7 +189,7 @@ impl Port {
 /// sbx is written in Go, whose JSON encoder writes a nil list as `null` rather than `[]`.
 /// `#[serde(default)]` only covers a missing field, so a `null` would fail the whole listing;
 /// this reads it as empty instead.
-fn null_as_empty<'de, D: Deserializer<'de>, T: Default + Deserialize<'de>>(
+pub(crate) fn null_as_empty<'de, D: Deserializer<'de>, T: Default + Deserialize<'de>>(
     d: D,
 ) -> Result<T, D::Error> {
     Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
@@ -220,6 +223,7 @@ pub fn samples() -> Vec<Sandbox> {
         agent: agent.into(),
         workspaces: workspaces.iter().map(|w| (*w).into()).collect(),
         workspace_missing: false,
+        created_at: String::new(),
     };
     vec![
         sample(

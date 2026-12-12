@@ -46,7 +46,7 @@ pub(super) fn step_selection(s: &mut State, by: isize, tx: &mut Tx) -> bool {
     let name = rows[next].name.clone();
     tx.scroll_into_view(name.clone());
     s.selected = Some(name);
-    start_ports(s);
+    start_card(s);
     true
 }
 
@@ -98,7 +98,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .selected(s.selected.as_deref() == Some(name.as_str()))
                 .on_select(move |s: &mut State, _: &mut Tx| {
                     s.selected = Some(select.clone());
-                    start_ports(s);
+                    start_card(s);
                     cancel_new_sandbox(s);
                 });
             list.child(row.build(&k).key(name))
@@ -238,8 +238,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                             press: stop_sandbox,
                             remove: ask_remove,
                         },
-                        sandbox.map(|sb| {
-                            ports::section(
+                        sandbox.map_or_else(Vec::new, |sb| {
+                            let ports = ports::section(
                                 sb,
                                 ports::Ports {
                                     list: s.ports.get(&sb.name),
@@ -252,7 +252,17 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                                     unpublish: unpublish_port,
                                 },
                                 &k,
-                            )
+                            );
+                            let blocked = blocked::section(
+                                blocked::BlockedHosts {
+                                    log: s.blocked.get(&sb.name),
+                                    since: sb.created_at.parse().ok(),
+                                    now: jiff::Timestamp::now(),
+                                    name: &sb.name,
+                                },
+                                &k,
+                            );
+                            vec![ports, blocked]
                         }),
                     )
                 }

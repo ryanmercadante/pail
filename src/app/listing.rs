@@ -84,8 +84,8 @@ pub(super) fn start_list(s: &mut State) {
         |s, answer, tx| {
             if listed(s, answer) {
                 let created = finish_create(s);
-                // sbx ls doesn't list ports, so they're refreshed with it.
-                refresh_ports(s);
+                // sbx ls doesn't list ports or blocked hosts, so they're refreshed with it.
+                refresh_card(s);
                 if let Some(name) = created {
                     tx.scroll_into_view(name)
                 }
