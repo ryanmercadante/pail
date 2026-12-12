@@ -1,5 +1,5 @@
-//! The detail card's contents: the selected sandbox's name, status, workspaces and agent, and
-//! the buttons that open its agent in Terminal or Rex and stop it.
+//! The detail card's contents: the selected sandbox's name, status, workspaces, agent and ports,
+//! and the buttons that open its agent in Terminal or Rex and stop it.
 
 use crate::agent::Agent;
 use rune::{El, TextStyle, Tx, col, row, text};
@@ -27,7 +27,14 @@ pub struct Stop<S> {
     pub remove: fn(&mut S, &mut Tx),
 }
 
-pub fn view<S: 'static>(sandbox: Option<&Sandbox>, k: &Kit, open: Open<S>, stop: Stop<S>) -> El {
+/// `ports` is the sandbox's Ports section, from [`crate::ui::ports`].
+pub fn view<S: 'static>(
+    sandbox: Option<&Sandbox>,
+    k: &Kit,
+    open: Open<S>,
+    stop: Stop<S>,
+    ports: Option<El>,
+) -> El {
     let Some(s) = sandbox else {
         return row().w_full().h_full().center().child(
             text("No sandbox selected")
@@ -165,6 +172,7 @@ pub fn view<S: 'static>(sandbox: Option<&Sandbox>, k: &Kit, open: Open<S>, stop:
             Agent::from_id(&s.agent).map_or(s.agent.as_str(), |a| a.label()),
             k.c.text_base,
         ))
+        .children(ports)
 }
 
 /// The workspace folder is gone from where sbx mounted it, and what to do: put it back, or

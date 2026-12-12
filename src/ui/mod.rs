@@ -6,6 +6,7 @@ pub mod detail;
 pub mod inventory;
 pub mod new_sandbox;
 pub mod notice;
+pub mod ports;
 pub mod remove;
 pub mod settings;
 pub mod setup;

@@ -8,6 +8,7 @@ mod actions;
 mod create;
 mod listing;
 mod menu;
+mod port;
 mod preferences;
 mod scenes;
 #[cfg(test)]
@@ -30,9 +31,9 @@ use rune_kit::{IconButton, IconButtonVariant, Kit};
 use crate::agent::Service;
 use crate::cli::host::{self, Host};
 use crate::cli::{git, rex, sbx, session};
-use crate::sandbox::{self, Request, Sandbox};
+use crate::sandbox::{self, Port, Request, Sandbox};
 use crate::ui::{
-    accounts, detail, inventory, new_sandbox, remove, settings, setup, shortcuts, status,
+    accounts, detail, inventory, new_sandbox, ports, remove, settings, setup, shortcuts, status,
 };
 use accounts::Accounts;
 use inventory::{Inventory, Trouble};
@@ -46,6 +47,7 @@ use account::*;
 use actions::*;
 use create::*;
 use listing::*;
+use port::*;
 use preferences::*;
 #[cfg(test)]
 use scenes::*;
@@ -66,6 +68,12 @@ struct Backend {
     stop: fn(&Path, &str) -> Result<(), String>,
     /// `sbx rm`.
     remove: fn(&Path, &str) -> Result<(), String>,
+    /// `sbx port ls`, for one sandbox.
+    ports: fn(&Path, &str) -> Result<Vec<Port>, String>,
+    /// `sbx port publish`, for one sandbox and spec.
+    publish: fn(&Path, &str, &str) -> Result<(), String>,
+    /// `sbx port unpublish`, for one of its ports.
+    unpublish: fn(&Path, &str, &Port) -> Result<(), String>,
     /// How each service's account every sandbox uses is stored.
     accounts: fn(&Path) -> Result<sbx::Accounts, String>,
     /// Saves a service's API key for every sandbox.
@@ -90,6 +98,9 @@ const SBX: Backend = Backend {
     host: host::find,
     stop: sbx::stop,
     remove: sbx::remove,
+    ports: sbx::ports,
+    publish: sbx::publish,
+    unpublish: sbx::unpublish,
     accounts: sbx::accounts,
     save_key: sbx::save_key,
     remove_account: sbx::remove_account,
@@ -126,6 +137,16 @@ struct State {
     stopping: BTreeSet<String>,
     /// The sandbox whose last stop failed, and why.
     stop_failed: Option<(String, String)>,
+    /// The published ports of a sandbox, the selected one unless it's just changed, as
+    /// `sbx port ls` last said.
+    ports: Option<(String, Result<Vec<Port>, String>)>,
+    port_listings: Seq,
+    /// The port being typed for the selected sandbox.
+    port_entry: TextEdit,
+    /// The sandbox a port is being published or unpublished for. One change at a time.
+    port_busy: Option<String>,
+    /// The sandbox whose last port change failed, and why.
+    port_error: Option<(String, String)>,
     /// The Rex session each sandbox's agent was opened in since launch, by sandbox name. Stop closes
     /// only these: a session Pail didn't open, though it has the sandbox's name, isn't Pail's.
     rex_sessions: BTreeMap<String, String>,
@@ -322,6 +343,11 @@ fn app_with(backend: Backend) -> rune::App<State> {
                 open_failed: None,
                 stopping: BTreeSet::new(),
                 stop_failed: None,
+                ports: None,
+                port_listings: Seq::default(),
+                port_entry: TextEdit::default(),
+                port_busy: None,
+                port_error: None,
                 rex_sessions: BTreeMap::new(),
                 created: None,
                 scripts: session::scripts_dir(),

@@ -197,6 +197,24 @@ pub(super) const SCENES: &[Scene] = &[
         sample_scene(s, Some("codex-pail"));
         missing_workspace(s, "codex-pail")
     }),
+    ("ports-stopped", |s| sample_scene(s, Some("codex-pail"))),
+    ("ports-publishing", |s| {
+        sample_scene(s, None);
+        s.port_entry = TextEdit::new("8080:3000");
+        s.port_busy = s.selected.clone();
+    }),
+    ("ports-wrong", |s| {
+        sample_scene(s, None);
+        s.port_entry = TextEdit::new("web");
+    }),
+    ("ports-failed", |s| {
+        sample_scene(s, None);
+        s.port_entry = TextEdit::new("3000");
+        s.port_error = s
+            .selected
+            .clone()
+            .map(|name| (name, "error: host port 3000 is already in use".into()));
+    }),
     ("workspace-missing-running", |s| {
         sample_scene(s, None);
         missing_workspace(s, sandbox::samples()[0].name.clone().as_str())
@@ -225,6 +243,10 @@ pub(super) fn sample_scene(s: &mut State, selected: Option<&str>) {
     if let Some(name) = selected {
         s.selected = Some(name.into())
     }
+    s.ports = s
+        .selected
+        .clone()
+        .map(|name| (name.clone(), Ok(sandbox::sample_ports(&name))));
 }
 
 /// `name`'s workspace folder moved away.

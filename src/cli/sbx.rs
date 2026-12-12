@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use crate::agent::Service;
 use crate::cli::process::{self, last_lines, not_run};
-use crate::sandbox::{Request, Sandbox};
+use crate::sandbox::{Port, Request, Sandbox};
 use zeroize::{Zeroize, Zeroizing};
 
 /// The only supported install on macOS: `brew trust docker/tap`, then `brew install docker/tap/sbx`.
@@ -192,6 +192,53 @@ pub fn remove(sbx: &Path, name: &str) -> Result<(), String> {
 
 fn remove_with(sbx: &Path, name: &str, timeout: Duration) -> Result<(), String> {
     match run(sbx, &["rm", "--force", "--", name], timeout) {
+        Ok(out) if out.status.success() => Ok(()),
+        Ok(out) => Err(from_the_error(failure(&out))),
+        Err(e) => Err(not_run(sbx, e)),
+    }
+}
+
+/// The ports published from the sandbox named `name`, bound or not.
+pub fn ports(sbx: &Path, name: &str) -> Result<Vec<Port>, String> {
+    ports_with(sbx, name, TIMEOUT)
+}
+
+fn ports_with(sbx: &Path, name: &str, timeout: Duration) -> Result<Vec<Port>, String> {
+    // Flags before `--`, which sbx wants, so a name can't be read as a flag.
+    let out = match run(sbx, &["port", "ls", "--json", "--", name], timeout) {
+        Ok(out) if out.status.success() => out,
+        Ok(out) => return Err(from_the_error(failure(&out))),
+        Err(e) => return Err(not_run(sbx, e)),
+    };
+    if out.stdout.trim_ascii().is_empty() {
+        return Ok(Vec::new());
+    }
+    serde_json::from_slice::<Option<Vec<Port>>>(&out.stdout)
+        .map(Option::unwrap_or_default)
+        .map_err(|e| not_understood("sbx port ls --json", &out.stdout, Some(e)))
+}
+
+/// Publishes a port of the sandbox named `name` on the Mac, as `spec` says:
+/// `[[HOST_IP:]HOST_PORT:]SANDBOX_PORT[/PROTOCOL]`. A stopped sandbox starts for it, so Pail only
+/// asks for a running one.
+pub fn publish(sbx: &Path, name: &str, spec: &str) -> Result<(), String> {
+    port_change(sbx, "publish", name, spec, STOP_TIMEOUT)
+}
+
+/// Unpublishes that one binding, leaving any others of the same sandbox port. A stopped sandbox
+/// stays stopped.
+pub fn unpublish(sbx: &Path, name: &str, port: &Port) -> Result<(), String> {
+    port_change(sbx, "unpublish", name, &port.spec(), STOP_TIMEOUT)
+}
+
+fn port_change(
+    sbx: &Path,
+    verb: &str,
+    name: &str,
+    spec: &str,
+    timeout: Duration,
+) -> Result<(), String> {
+    match run(sbx, &["port", verb, "--json", "--", name, spec], timeout) {
         Ok(out) if out.status.success() => Ok(()),
         Ok(out) => Err(from_the_error(failure(&out))),
         Err(e) => Err(not_run(sbx, e)),
@@ -742,6 +789,81 @@ mod tests {
             "sbx didn't save the key. Check that it's an Anthropic API key, then try again. (exit status: 1)"
         );
         assert!(!said.contains("sk-ant-secret"));
+    }
+
+    #[test]
+    fn lists_a_sandboxs_ports_through_the_cli() {
+        let d = Dir::new("ports");
+        // As sbx v0.56.0 lists a stopped sandbox's ports: one with its Mac port, one without.
+        let script = "#!/bin/sh\n[ \"$*\" = '--no-input port ls --json -- web' ] || exit 3\ncat <<'EOF'\n[{\"host_ip\":\"127.0.0.1\",\"host_port\":3000,\"sandbox_port\":3000,\"protocol\":\"tcp4\",\"inactive\":true},{\"host_ip\":\"127.0.0.1\",\"sandbox_port\":4000,\"protocol\":\"tcp4\",\"inactive\":true}]\nEOF\n";
+        let sbx = d.file("bin dir", "sbx", script, 0o755);
+        let got = ports_with(&sbx, "web", TIMEOUT).unwrap();
+        assert_eq!(
+            got[0],
+            Port {
+                host_ip: "127.0.0.1".into(),
+                host_port: Some(3000),
+                sandbox_port: 3000,
+                protocol: "tcp4".into(),
+                inactive: true,
+            }
+        );
+        assert_eq!((got[1].host_port, got[1].sandbox_port), (None, 4000));
+
+        let none = d.file("none", "sbx", "#!/bin/sh\necho '[]'\n", 0o755);
+        assert_eq!(ports_with(&none, "web", TIMEOUT), Ok(vec![]));
+        let gone = d.file(
+            "gone",
+            "sbx",
+            "#!/bin/sh\necho \"error: sandbox 'web' not found\" >&2\necho '  try: sbx ls' >&2\nexit 1\n",
+            0o755,
+        );
+        assert!(
+            ports_with(&gone, "web", TIMEOUT)
+                .unwrap_err()
+                .starts_with("error: sandbox 'web' not found")
+        );
+    }
+
+    #[test]
+    fn publishes_and_unpublishes_one_binding() {
+        let d = Dir::new("publish");
+        let got = d.0.join("got");
+        let script = format!(
+            "#!/bin/sh\nprintf '%s ' \"$@\" > '{}'\necho '[]'\n",
+            got.display()
+        );
+        let sbx = d.file("bin dir", "sbx", &script, 0o755);
+        assert_eq!(publish(&sbx, "web", "8080:3000"), Ok(()));
+        assert_eq!(
+            std::fs::read_to_string(&got).unwrap(),
+            "--no-input port publish --json -- web 8080:3000 "
+        );
+        let port = Port {
+            host_ip: "::1".into(),
+            host_port: Some(8080),
+            sandbox_port: 3000,
+            protocol: "tcp".into(),
+            inactive: false,
+        };
+        assert_eq!(unpublish(&sbx, "web", &port), Ok(()));
+        assert_eq!(
+            std::fs::read_to_string(&got).unwrap(),
+            "--no-input port unpublish --json -- web [::1]:8080:3000/tcp "
+        );
+
+        // As sbx v0.56.0 refuses a Mac port something else has.
+        let busy = d.file(
+            "busy",
+            "sbx",
+            "#!/bin/sh\necho '  ✓ sandbox web — started'\necho 'error: host port 3000 is already in use' >&2\nexit 1\n",
+            0o755,
+        );
+        assert!(
+            publish(&busy, "web", "3000:3000")
+                .unwrap_err()
+                .starts_with("error: host port 3000 is already in use")
+        );
     }
 
     /// A request for `name` on `folder`, with no extra folders.

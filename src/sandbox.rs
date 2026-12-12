@@ -1,5 +1,5 @@
-//! A sandbox as `sbx ls --json` lists it, what `sbx create` is asked to make, and samples for
-//! snapshots and tests.
+//! A sandbox as `sbx ls --json` lists it, its ports as `sbx port ls --json` lists them, what
+//! `sbx create` is asked to make, and samples for snapshots and tests.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -102,6 +102,65 @@ impl Request {
     }
 }
 
+/// A published port: one entry of `sbx port ls NAME --json`. A sandbox keeps its ports while
+/// it's stopped and binds them again when it starts.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct Port {
+    /// The Mac address it's bound on: `127.0.0.1` unless it was published otherwise.
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub host_ip: String,
+    /// The port on the Mac. A port published without one gets one when it's bound, so an inactive
+    /// one has none until then.
+    #[serde(default)]
+    pub host_port: Option<u16>,
+    pub sandbox_port: u16,
+    /// `tcp4` by default; also `tcp`, `tcp6` and the `udp` ones.
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub protocol: String,
+    /// Kept but not bound, as every port of a stopped sandbox is.
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub inactive: bool,
+}
+
+impl Port {
+    /// What `sbx port unpublish` takes to remove this one binding and no other:
+    /// `127.0.0.1:3000:3000/tcp4`, or `[::1]:3000:3000/tcp` for an IPv6 address.
+    pub fn spec(&self) -> String {
+        let host = match (self.host_ip.as_str(), self.host_port) {
+            (_, None) => String::new(),
+            ("", Some(port)) => format!("{port}:"),
+            (ip, Some(port)) if ip.contains(':') => format!("[{ip}]:{port}:"),
+            (ip, Some(port)) => format!("{ip}:{port}:"),
+        };
+        let protocol = match self.protocol.as_str() {
+            "" => String::new(),
+            p => format!("/{p}"),
+        };
+        format!("{host}{}{protocol}", self.sandbox_port)
+    }
+
+    /// Where it is on the Mac, as people would type it: `localhost:3000` for loopback.
+    pub fn address(&self) -> String {
+        let Some(port) = self.host_port else {
+            return "A Mac port chosen when it starts".into();
+        };
+        match self.host_ip.as_str() {
+            "" | "127.0.0.1" | "::1" => format!("localhost:{port}"),
+            ip if ip.contains(':') => format!("[{ip}]:{port}"),
+            ip => format!("{ip}:{port}"),
+        }
+    }
+
+    /// The page a browser can open on it: TCP, bound, with a Mac port. `localhost` for loopback,
+    /// which browsers try on both 127.0.0.1 and ::1.
+    pub fn url(&self) -> Option<String> {
+        let tcp = self.protocol.is_empty() || self.protocol.starts_with("tcp");
+        (tcp && !self.inactive && self.host_port.is_some())
+            .then(|| format!("http://{}/", self.address()))
+            .map(|url| url.replace("http://0.0.0.0:", "http://localhost:"))
+    }
+}
+
 /// sbx is written in Go, whose JSON encoder writes a nil list as `null` rather than `[]`.
 /// `#[serde(default)]` only covers a missing field, so a `null` would fail the whole listing;
 /// this reads it as empty instead.
@@ -109,6 +168,25 @@ fn null_as_empty<'de, D: Deserializer<'de>, T: Default + Deserialize<'de>>(
     d: D,
 ) -> Result<T, D::Error> {
     Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
+}
+
+/// Ports for a sample: a running one has two published, one at another Mac port; a stopped one
+/// keeps one, inactive.
+pub fn sample_ports(name: &str) -> Vec<Port> {
+    let port = |host: u16, sandbox: u16, inactive: bool| Port {
+        host_ip: "127.0.0.1".into(),
+        host_port: Some(host),
+        sandbox_port: sandbox,
+        protocol: "tcp4".into(),
+        inactive,
+    };
+    match name {
+        "codex-docker-sandboxes-desktop-manager-experiment" => {
+            vec![port(3000, 3000, false), port(8080, 5173, false)]
+        }
+        "codex-pail" => vec![port(3000, 3000, true)],
+        _ => Vec::new(),
+    }
 }
 
 /// One per status Pail styles, with a mix of agents. The first name is long enough to overflow
@@ -153,4 +231,55 @@ pub fn samples() -> Vec<Sandbox> {
         ),
         sample("shell-scratch", "paused", "shell", &[]),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn port(ip: &str, host: Option<u16>, sandbox: u16, protocol: &str) -> Port {
+        Port {
+            host_ip: ip.into(),
+            host_port: host,
+            sandbox_port: sandbox,
+            protocol: protocol.into(),
+            inactive: false,
+        }
+    }
+
+    /// Each as sbx v0.56 unpublished exactly that binding, leaving the rest.
+    #[test]
+    fn a_port_unpublishes_only_itself() {
+        assert_eq!(
+            port("127.0.0.1", Some(3000), 3000, "tcp4").spec(),
+            "127.0.0.1:3000:3000/tcp4"
+        );
+        assert_eq!(
+            port("::1", Some(3000), 3000, "tcp").spec(),
+            "[::1]:3000:3000/tcp"
+        );
+        assert_eq!(port("127.0.0.1", None, 4000, "tcp4").spec(), "4000/tcp4");
+    }
+
+    #[test]
+    fn a_port_reads_as_where_it_is_on_the_mac() {
+        let web = port("127.0.0.1", Some(8080), 3000, "tcp4");
+        assert_eq!(web.address(), "localhost:8080");
+        assert_eq!(web.url().as_deref(), Some("http://localhost:8080/"));
+        assert_eq!(
+            port("0.0.0.0", Some(80), 80, "tcp").url().as_deref(),
+            Some("http://localhost:80/")
+        );
+        assert_eq!(
+            port("192.168.1.5", Some(80), 80, "tcp4").address(),
+            "192.168.1.5:80"
+        );
+        assert_eq!(port("127.0.0.1", Some(53), 53, "udp4").url(), None);
+        let stopped = Port {
+            inactive: true,
+            ..web
+        };
+        assert_eq!(stopped.url(), None, "nothing answers until it starts");
+        assert_eq!(port("127.0.0.1", None, 4000, "tcp4").url(), None);
+    }
 }

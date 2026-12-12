@@ -6,6 +6,7 @@ mod actions;
 mod create;
 mod listing;
 mod menu_bar;
+mod ports;
 mod preferences;
 mod recovery;
 mod window;
@@ -44,6 +45,9 @@ fn offline() -> Backend {
         host: || SAMPLE_HOST,
         stop: |_, _| Ok(()),
         remove: |_, _| Ok(()),
+        ports: |_, _| Ok(Vec::new()),
+        publish: |_, _, _| Ok(()),
+        unpublish: |_, _, _| Ok(()),
         accounts: |_| Ok(sbx::Accounts::new()),
         save_key: |_, _, _| Ok(()),
         remove_account: |_, _| Ok(()),
