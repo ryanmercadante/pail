@@ -81,6 +81,10 @@ struct Backend {
     ports: fn(&Path, &str) -> Result<Vec<Port>, String>,
     /// `sbx policy log`, for one sandbox.
     policy_log: fn(&Path, &str) -> Result<policy::Log, String>,
+    /// `sbx policy check network`, for one sandbox and host.
+    policy_check: fn(&Path, &str, &str) -> Result<policy::Check, String>,
+    /// `sbx policy allow network`, for a host, for one sandbox or every one.
+    allow_host: fn(&Path, &str, &str, policy::Scope) -> Result<(), String>,
     /// `sbx port publish`, for one sandbox and spec.
     publish: fn(&Path, &str, &str) -> Result<(), String>,
     /// `sbx port unpublish`, for one of its ports.
@@ -112,6 +116,8 @@ const SBX: Backend = Backend {
     remove: sbx::remove,
     ports: sbx::ports,
     policy_log: sbx::policy_log,
+    policy_check: sbx::policy_check,
+    allow_host: sbx::allow_host,
     publish: sbx::publish,
     unpublish: sbx::unpublish,
     accounts: sbx::accounts,
@@ -159,8 +165,14 @@ struct State {
     /// The published ports of a sandbox, the selected one unless it's just changed, as
     /// `sbx port ls` last said.
     ports: Latest<Vec<Port>>,
-    /// What `sbx policy log` last said for the selected sandbox.
-    blocked: Latest<policy::Log>,
+    /// The selected sandbox's blocked hosts, as `sbx policy log` and `sbx policy check` last said.
+    blocked: Latest<Vec<policy::Blocked>>,
+    /// The sandbox, and the host as logged, whose Allow is asking which sandboxes it's for.
+    allow_choice: Option<(String, String)>,
+    /// The sandbox, and the host, sbx is adding an allow rule for. One at a time.
+    allow_busy: Option<(String, String)>,
+    /// The sandbox and host the last Allow failed for, and why.
+    allow_error: Option<(String, String, String)>,
     /// The port being typed for the selected sandbox.
     port_entry: TextEdit,
     /// The sandbox a port is being published or unpublished for. One change at a time.
@@ -385,6 +397,9 @@ fn app_with(backend: Backend) -> rune::App<State> {
                 stop_failed: None,
                 ports: Latest::default(),
                 blocked: Latest::default(),
+                allow_choice: None,
+                allow_busy: None,
+                allow_error: None,
                 port_entry: TextEdit::default(),
                 port_busy: None,
                 port_error: None,

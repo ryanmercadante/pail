@@ -268,6 +268,15 @@ pub(super) const SCENES: &[Scene] = &[
             .clone()
             .map(|name| (name, "error: host port 3000 is already in use".into()));
     }),
+    ("blocked-allow", |s| {
+        sample_scene(s, None);
+        let name = s.selected.clone().unwrap_or_default();
+        let mut blocked = policy::sample_log(jiff::Timestamp::now()).blocked(None);
+        blocked[0].standing = policy::Standing::Refused;
+        blocked[2].standing = policy::Standing::Allowed;
+        s.allow_choice = Some((name.clone(), blocked[0].target.clone()));
+        s.blocked.set(&name, Ok(blocked));
+    }),
     ("workspace-missing-running", |s| {
         sample_scene(s, None);
         missing_workspace(s, sandbox::samples()[0].name.clone().as_str())
@@ -298,8 +307,8 @@ pub(super) fn sample_scene(s: &mut State, selected: Option<&str>) {
     }
     if let Some(name) = s.selected.clone() {
         s.ports.set(&name, Ok(sandbox::sample_ports(&name)));
-        s.blocked
-            .set(&name, Ok(policy::sample_log(jiff::Timestamp::now())));
+        let log = policy::sample_log(jiff::Timestamp::now());
+        s.blocked.set(&name, Ok(log.blocked(None)));
     }
 }
 

@@ -49,6 +49,8 @@ fn offline() -> Backend {
         remove: |_, _| Ok(()),
         ports: |_, _| Ok(Vec::new()),
         policy_log: |_, _| Ok(crate::policy::Log::default()),
+        policy_check: |_, _, _| Ok(crate::policy::Check::default()),
+        allow_host: |_, _, _, _| Ok(()),
         publish: |_, _, _| Ok(()),
         unpublish: |_, _, _| Ok(()),
         accounts: |_| Ok(sbx::Accounts::new()),

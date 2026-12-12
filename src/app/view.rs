@@ -255,10 +255,19 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                             );
                             let blocked = blocked::section(
                                 blocked::BlockedHosts {
-                                    log: s.blocked.get(&sb.name),
-                                    since: sb.created_at.parse().ok(),
+                                    list: s.blocked.get(&sb.name),
                                     now: jiff::Timestamp::now(),
                                     name: &sb.name,
+                                    choosing: held_for(&s.allow_choice, &sb.name),
+                                    allowing: held_for(&s.allow_busy, &sb.name),
+                                    error: s
+                                        .allow_error
+                                        .as_ref()
+                                        .filter(|(name, _, _)| *name == sb.name)
+                                        .map(|(_, target, why)| (target.as_str(), why.as_str())),
+                                    ask: ask_allow,
+                                    allow: allow_host,
+                                    cancel: cancel_allow,
                                 },
                                 &k,
                             );
@@ -325,4 +334,11 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .toolbar_in_panel()
         .build(&k);
     rune_kit::root(window, layer)
+}
+
+/// The host in `held`, a sandbox's and a host, when it's `sandbox`'s.
+fn held_for<'a>(held: &'a Option<(String, String)>, sandbox: &str) -> Option<&'a str> {
+    held.as_ref()
+        .filter(|(name, _)| name == sandbox)
+        .map(|(_, target)| target.as_str())
 }

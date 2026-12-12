@@ -246,6 +246,77 @@ fn policy_log_with(sbx: &Path, name: &str, timeout: Duration) -> Result<policy::
         .map_err(|e| not_understood("sbx policy log --json", &out.stdout, Some(e)))
 }
 
+/// Where `target`, `example.com:443`, stands now for the sandbox named `name`: allowed, refused by
+/// no rule allowing it, or by a deny rule. Read-only. sbx exits 1 for one it would refuse.
+pub fn policy_check(sbx: &Path, name: &str, target: &str) -> Result<policy::Check, String> {
+    policy_check_with(sbx, name, target, TIMEOUT)
+}
+
+fn policy_check_with(
+    sbx: &Path,
+    name: &str,
+    target: &str,
+    timeout: Duration,
+) -> Result<policy::Check, String> {
+    let args = [
+        "policy",
+        "check",
+        "network",
+        "--sandbox",
+        name,
+        "--json",
+        "--",
+        target,
+    ];
+    // sbx v0.56.0 exits 1 for a host it would refuse, with the answer on stdout all the same.
+    let out = run(sbx, &args, timeout).map_err(|e| not_run(sbx, e))?;
+    match serde_json::from_slice(&out.stdout) {
+        Ok(check) => Ok(check),
+        Err(_) if !out.status.success() => Err(from_the_error(failure(&out))),
+        Err(e) => Err(not_understood(
+            "sbx policy check --json",
+            &out.stdout,
+            Some(e),
+        )),
+    }
+}
+
+/// Adds a rule allowing `target`, as logged, `example.com:443`, for the sandbox named `name` or
+/// for every sandbox. Only a host spelled literally, never a pattern: see [`policy::allowable`].
+/// A host already allowed in that scope stays as it is: sbx says it's already covered.
+pub fn allow_host(
+    sbx: &Path,
+    name: &str,
+    target: &str,
+    scope: policy::Scope,
+) -> Result<(), String> {
+    allow_host_with(sbx, name, target, scope, TIMEOUT)
+}
+
+fn allow_host_with(
+    sbx: &Path,
+    name: &str,
+    target: &str,
+    scope: policy::Scope,
+    timeout: Duration,
+) -> Result<(), String> {
+    if !policy::allowable(target) {
+        return Err(format!(
+            "Pail only allows a host by name or address, not {target}."
+        ));
+    }
+    let mut args = vec!["policy", "allow", "network"];
+    if scope == policy::Scope::Sandbox {
+        args.extend(["--sandbox", name]);
+    }
+    args.extend(["--", target]);
+    match run(sbx, &args, timeout) {
+        Ok(out) if out.status.success() => Ok(()),
+        Ok(out) => Err(from_the_error(failure(&out))),
+        Err(e) => Err(not_run(sbx, e)),
+    }
+}
+
 pub fn ports(sbx: &Path, name: &str) -> Result<Vec<Port>, String> {
     ports_with(sbx, name, TIMEOUT)
 }
@@ -699,6 +770,49 @@ mod tests {
         assert_eq!(
             policy_log_with(&refused, "my-box", TIMEOUT),
             Err("error: sandboxd is not running".into())
+        );
+    }
+
+    #[test]
+    fn checks_a_host_and_allows_it_for_a_sandbox_or_every_one() {
+        let d = Dir::new("policy-allow");
+        let check = "#!/bin/sh\n[ \"$*\" = '--no-input policy check network --sandbox my-box --json -- example.com:443' ] || exit 3\necho '{\"allowed\": false, \"deny_kind\": \"implicit\"}'\nexit 1\n";
+        let sbx = d.file("check", "sbx", check, 0o755);
+        assert_eq!(
+            policy_check_with(&sbx, "my-box", "example.com:443", TIMEOUT)
+                .unwrap()
+                .standing(),
+            policy::Standing::Refused
+        );
+
+        let down = d.file(
+            "down",
+            "sbx",
+            "#!/bin/sh\necho 'error: sandboxd is not running' >&2\nexit 1\n",
+            0o755,
+        );
+        assert_eq!(
+            policy_check_with(&down, "my-box", "example.com:443", TIMEOUT),
+            Err("error: sandboxd is not running".into())
+        );
+
+        let mine = "#!/bin/sh\n[ \"$*\" = '--no-input policy allow network --sandbox my-box -- example.com:443' ] || exit 3\necho 'Added rule 2b854de4 to policy local (scope: sandbox:my-box): example.com:443 [tcp]'\n";
+        let sbx = d.file("mine", "sbx", mine, 0o755);
+        let allow =
+            |sbx: &Path, target, scope| allow_host_with(sbx, "my-box", target, scope, TIMEOUT);
+        assert_eq!(
+            allow(&sbx, "example.com:443", policy::Scope::Sandbox),
+            Ok(())
+        );
+        let every = "#!/bin/sh\n[ \"$*\" = '--no-input policy allow network -- example.com:443' ] || exit 3\n";
+        let sbx = d.file("every", "sbx", every, 0o755);
+        assert_eq!(allow(&sbx, "example.com:443", policy::Scope::Every), Ok(()));
+
+        // A pattern logged from inside the sandbox never reaches sbx.
+        let never = d.file("never", "sbx", "#!/bin/sh\nexit 7\n", 0o755);
+        assert_eq!(
+            allow(&never, "**:443", policy::Scope::Every),
+            Err("Pail only allows a host by name or address, not **:443.".into())
         );
     }
 
