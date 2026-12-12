@@ -363,14 +363,26 @@ pub fn dialog<S: 'static>(
         .build(k)
         .key("new-agent-picker");
     // Only once sbx has said there's no account, not while it can't say.
-    let signed_out = accounts.get(draft.agent.service()) == Account::Missing;
-    let note = signed_out.then(|| match draft.agent.service() {
-        Service::OpenAi => text("Codex will start signed out. Set up an OpenAI account in Settings ▸ Accounts (⌘,) first.")
-            .color(k.c.warning.fg),
+    let signed_out = draft
+        .agent
+        .service()
+        .filter(|&service| accounts.get(service) == Account::Missing);
+    let note = match (draft.agent, signed_out) {
+        (Agent::Shell, _) => Some(
+            text("No agent: Open gives you a bash shell in the workspace.")
+                .key("new-shell-about")
+                .color(k.c.text_faint),
+        ),
+        (_, Some(Service::OpenAi)) => Some(text("Codex will start signed out. Set up an OpenAI account in Settings ▸ Accounts (⌘,) first.")
+            .key("new-signed-out")
+            .color(k.c.warning.fg)),
         // Claude Code can sign in on its own, so this is no warning.
-        Service::Anthropic => text("Claude Code will ask you to sign in with /login, unless you save an Anthropic API key in Settings ▸ Accounts (⌘,).")
-            .color(k.c.text_faint),
-    }.key("new-signed-out").font(k.ty.small).wrap());
+        (_, Some(Service::Anthropic)) => Some(text("Claude Code will ask you to sign in with /login, unless you save an Anthropic API key in Settings ▸ Accounts (⌘,).")
+            .key("new-signed-out")
+            .color(k.c.text_faint)),
+        (_, None) => None,
+    }
+    .map(|note| note.font(k.ty.small).wrap());
     let agent_value = col()
         .w_full()
         .gap(6.0)

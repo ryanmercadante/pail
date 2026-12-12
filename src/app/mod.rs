@@ -28,7 +28,7 @@ use rune::{
 use rune_kit::shell::{PaneState, Sidebar, SidebarRow, SplitView};
 use rune_kit::{IconButton, IconButtonVariant, Kit};
 
-use crate::agent::Service;
+use crate::agent::{Agent, Service};
 use crate::cli::host::{self, Host};
 use crate::cli::{git, rex, sbx, session};
 use crate::sandbox::{self, Port, Request, Sandbox};

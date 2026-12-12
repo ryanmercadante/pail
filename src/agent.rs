@@ -1,4 +1,5 @@
-//! The agents New Sandbox offers, and the services whose accounts they sign in with.
+//! The agents New Sandbox offers, and the services whose accounts they sign in with. Shell is the
+//! odd one: no agent, only bash in the workspace, and so no account.
 
 /// An agent Pail can start a sandbox for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -6,17 +7,20 @@ pub enum Agent {
     #[default]
     Codex,
     Claude,
+    /// sbx's `shell`: no agent, only a bash shell in the workspace.
+    Shell,
 }
 
 impl Agent {
     /// In the order New Sandbox offers them.
-    pub const ALL: [Agent; 2] = [Agent::Codex, Agent::Claude];
+    pub const ALL: [Agent; 3] = [Agent::Codex, Agent::Claude, Agent::Shell];
 
     /// sbx's name for it, as `sbx create` takes it and `sbx ls` lists it.
     pub fn id(self) -> &'static str {
         match self {
             Agent::Codex => "codex",
             Agent::Claude => "claude",
+            Agent::Shell => "shell",
         }
     }
 
@@ -24,14 +28,16 @@ impl Agent {
         match self {
             Agent::Codex => "Codex",
             Agent::Claude => "Claude Code",
+            Agent::Shell => "Shell",
         }
     }
 
-    /// The service whose account it signs in with.
-    pub fn service(self) -> Service {
+    /// The service whose account it signs in with; none for Shell.
+    pub fn service(self) -> Option<Service> {
         match self {
-            Agent::Codex => Service::OpenAi,
-            Agent::Claude => Service::Anthropic,
+            Agent::Codex => Some(Service::OpenAi),
+            Agent::Claude => Some(Service::Anthropic),
+            Agent::Shell => None,
         }
     }
 
@@ -97,9 +103,12 @@ mod tests {
     #[test]
     fn each_agent_signs_in_with_its_own_service() {
         for agent in Agent::ALL {
-            assert_eq!(agent.service().agent(), agent);
+            if let Some(service) = agent.service() {
+                assert_eq!(service.agent(), agent);
+            }
             assert_eq!(Agent::from_id(agent.id()), Some(agent));
         }
+        assert_eq!(Agent::Shell.service(), None);
         for service in Service::ALL {
             assert_eq!(Service::from_id(service.id()), Some(service));
         }

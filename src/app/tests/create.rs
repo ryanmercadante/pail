@@ -507,6 +507,47 @@ fn new_sandbox_says_only_when_the_agent_picked_has_no_account() {
 }
 
 #[test]
+fn picking_shell_creates_a_sandbox_with_no_agent_and_no_account_to_set_up() {
+    static MADE: Mutex<Vec<Request>> = Mutex::new(Vec::new());
+    fn create(_: &Path, request: &Request) -> Result<(), String> {
+        MADE.lock().unwrap().push(request.clone());
+        Ok(())
+    }
+    let mut rt = launch_with(
+        (900.0, 600.0),
+        Backend {
+            check: sample_ready,
+            create,
+            // No accounts at all: a shell needs none.
+            accounts: |_| Ok(sbx::Accounts::new()),
+            ..offline()
+        },
+    );
+    wait_until(&mut rt, |s| loaded(s) && s.accounts != Accounts::Checking);
+    open_new_sandbox(&mut rt);
+    choose_in(&mut rt, Some("/Users/dev/code/site"));
+    assert!(
+        rt.find("new-signed-out").is_some(),
+        "Codex would start signed out"
+    );
+
+    click(&mut rt, "new-agent-picker/segment2");
+    assert_eq!(rt.state.draft().unwrap().agent, Agent::Shell);
+    assert!(rt.find("new-signed-out").is_none());
+    assert_eq!(
+        text_of(&rt, "new-shell-about").as_deref(),
+        Some("No agent: Open gives you a bash shell in the workspace.")
+    );
+    assert_eq!(
+        text_of(&rt, "new-command/value").as_deref(),
+        Some("sbx create --name shell-site shell /Users/dev/code/site")
+    );
+    click(&mut rt, "new-create");
+    wait_until(&mut rt, |s| s.draft().is_none());
+    assert_eq!(MADE.lock().unwrap()[0].agent, "shell");
+}
+
+#[test]
 fn picking_claude_code_creates_a_claude_sandbox_named_for_it() {
     static MADE: Mutex<Vec<Request>> = Mutex::new(Vec::new());
     fn create(_: &Path, request: &Request) -> Result<(), String> {

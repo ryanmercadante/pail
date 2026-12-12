@@ -197,6 +197,12 @@ pub(super) const SCENES: &[Scene] = &[
         sample_scene(s, Some("codex-pail"));
         missing_workspace(s, "codex-pail")
     }),
+    ("new-sandbox-shell", |s| {
+        sample_scene(s, None);
+        let draft = new_form(s);
+        draft.choose("/Users/dev/code/My Website".into());
+        draft.pick_agent(Agent::Shell);
+    }),
     ("ports-stopped", |s| sample_scene(s, Some("codex-pail"))),
     ("ports-publishing", |s| {
         sample_scene(s, None);
