@@ -35,6 +35,9 @@ pub struct Request {
     pub workspace: PathBuf,
     /// More folders the agent can reach, after the workspace.
     pub folders: Vec<Folder>,
+    /// `--clone`: the agent works on a private clone of the workspace's repository, inside the
+    /// sandbox, and the workspace itself is mounted read-only.
+    pub clone: bool,
 }
 
 /// A folder besides the workspace. The agent sees it at the same path as on the Mac.
@@ -46,15 +49,16 @@ pub struct Folder {
 }
 
 impl Request {
-    /// `sbx create`'s arguments for this sandbox: the name, the agent, the workspace, then each
-    /// extra folder as `PATH` or `PATH:ro`. Each is passed on its own, never through a shell.
+    /// `sbx create`'s arguments for this sandbox: the name, `--clone` if asked for, the agent, the
+    /// workspace, then each extra folder as `PATH` or `PATH:ro`. Each is passed on its own, never
+    /// through a shell.
     pub fn args(&self) -> Vec<OsString> {
-        let mut args: Vec<OsString> = vec![
-            "--name".into(),
-            self.name.clone().into(),
-            self.agent.clone().into(),
-            self.workspace.clone().into(),
-        ];
+        let mut args: Vec<OsString> = vec!["--name".into(), self.name.clone().into()];
+        if self.clone {
+            args.push("--clone".into())
+        }
+        args.push(self.agent.clone().into());
+        args.push(self.workspace.clone().into());
         args.extend(self.folders.iter().map(|folder| {
             let mut arg = OsString::from(&folder.path);
             if folder.read_only {

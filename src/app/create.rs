@@ -85,8 +85,10 @@ pub(super) fn choose_folder(s: &mut State, tx: &mut Tx) {
     };
     tx.open_folder(options, |s: &mut State, answer, _| match answer {
         Ok(Some(folder)) => {
+            let repo = (s.backend.is_repo)(&folder);
             if let Some(draft) = s.draft_mut() {
-                draft.choose(folder)
+                draft.choose(folder);
+                draft.repo = repo;
             }
         }
         Ok(None) => {}

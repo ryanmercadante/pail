@@ -1,13 +1,13 @@
 //! The New Sandbox dialog: a name, a folder picked in the native folder picker (which suggests a
-//! name when none was typed), the agent, and a closed More options section with extra folders,
-//! with the `sbx create` command Create runs.
+//! name when none was typed), the agent, and a closed More options section with clone mode and
+//! extra folders, with the `sbx create` command Create runs.
 
 use std::path::{Path, PathBuf};
 
 use rune::{El, Key, KeyEvent, Mods, ScrollSpec, TextEdit, Tx, col, row, text};
 use rune_kit::{
-    Button, ButtonVariant, Callout, Collapsible, Dialog, Field, IconButton, IconButtonVariant, Kit,
-    Loader, SegmentedControl, TextInput, glyphs,
+    Button, ButtonVariant, Callout, Checkbox, Collapsible, Dialog, Field, IconButton,
+    IconButtonVariant, Kit, Loader, SegmentedControl, TextInput, glyphs,
 };
 
 use crate::cli::shell::quoted;
@@ -26,6 +26,10 @@ pub struct Draft {
     suggested: String,
     /// More options is open. It starts closed, and closing it keeps what's in it.
     pub more: bool,
+    /// The folder is the top of a Git repository, so clone mode can be offered.
+    pub repo: bool,
+    /// Clone mode was asked for. It only counts while the folder is a repository.
+    pub clone: bool,
     /// Extra folders, in the order they were added.
     pub folders: Vec<Folder>,
     /// `sbx create` is running. The form stays up, unchangeable, until it answers.
@@ -69,21 +73,18 @@ impl Draft {
         }
     }
 
+    /// Clone mode is asked for and the folder is a repository.
+    pub fn cloning(&self) -> bool {
+        self.clone && self.repo
+    }
+
     /// What to create, when the form is complete, valid and not already creating.
     pub fn to_create(&self, taken: &[Sandbox]) -> Option<Request> {
         let name = self.name.text.trim();
         let ready = !self.creating
             && name_problem(name, taken).is_none()
             && (0..self.folders.len()).all(|i| self.folder_problem(i).is_none());
-        self.folder
-            .clone()
-            .filter(|_| ready)
-            .map(|workspace| Request {
-                name: name.to_owned(),
-                agent: AGENT.to_owned(),
-                workspace,
-                folders: self.folders.clone(),
-            })
+        self.preview().filter(|_| ready)
     }
 
     /// The request as typed so far, valid or not, for the command preview: once there's a name
@@ -98,6 +99,7 @@ impl Draft {
                 agent: AGENT.to_owned(),
                 workspace,
                 folders: self.folders.clone(),
+                clone: self.cloning(),
             })
     }
 }
@@ -273,7 +275,14 @@ pub fn dialog<S: 'static>(
                 draft.more = !draft.more
             }
         })
-        .child(folders(draft, k, access, add_folder))
+        .child(
+            col()
+                .w_full()
+                .pt(8.0)
+                .gap(16.0)
+                .child(clone(draft, k, access))
+                .child(folders(draft, k, access, add_folder)),
+        )
         .build(k)
         .key("new-more");
     let preview = draft.preview().map(|request| {
@@ -373,6 +382,44 @@ pub fn dialog<S: 'static>(
         .build(k, layer);
 }
 
+/// Clone mode, offered once the folder is a Git repository.
+fn clone<S: 'static>(draft: &Draft, k: &Kit, access: fn(&mut S) -> Option<&mut Draft>) -> El {
+    let name = draft.name.text.trim();
+    let about = if draft.repo {
+        let remote = if name.is_empty() {
+            "sandbox-<name>".to_owned()
+        } else {
+            format!("sandbox-{name}")
+        };
+        format!(
+            "The agent works on its own clone of the repository, inside the sandbox, and can't change your files. Bring its commits over with git fetch {remote}."
+        )
+    } else if draft.folder.is_some() {
+        "For a folder that's a Git repository. This one isn't.".to_owned()
+    } else {
+        "For a folder that's a Git repository.".to_owned()
+    };
+    let checkbox = Checkbox::new(draft.cloning())
+        .label("Work on a clone of the repository")
+        .disabled(draft.creating || !draft.repo)
+        .on_toggle(move |s: &mut S| {
+            if let Some(draft) = access(s).filter(|d| d.repo && !d.creating) {
+                draft.clone = !draft.clone
+            }
+        })
+        .build(k)
+        .key("new-clone");
+    col().w_full().gap(4.0).child(checkbox).child(
+        text(about)
+            .key("new-clone-about")
+            .font(k.ty.small)
+            .color(k.c.text_faint)
+            .selectable(true)
+            .wrap()
+            .pl(28.0),
+    )
+}
+
 /// Extra folders: one row each, with whether the agent can change it and a Remove button, then
 /// Add Folder…. Nothing changes while `sbx create` runs.
 fn folders<S: 'static>(
@@ -458,7 +505,6 @@ fn folders<S: 'static>(
         )
         .build(k)
         .key("new-folders")
-        .pt(8.0)
 }
 
 #[cfg(test)]
@@ -472,6 +518,7 @@ mod tests {
             agent: AGENT.into(),
             workspace: folder.into(),
             folders: Vec::new(),
+            clone: false,
         }
     }
 

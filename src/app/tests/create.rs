@@ -501,7 +501,8 @@ fn extra_folders_are_added_set_and_removed_before_create_passes_them() {
         Ok(())
     }
     let mut rt = launch_with(
-        (900.0, 600.0),
+        // Tall enough to show every row without scrolling.
+        (900.0, 900.0),
         Backend {
             check: sample_ready,
             list: list_samples,
@@ -557,6 +558,69 @@ fn extra_folders_are_added_set_and_removed_before_create_passes_them() {
                     read_only: false,
                 },
             ],
+            clone: false,
+        }]
+    );
+}
+
+#[test]
+fn clone_mode_is_offered_only_for_a_git_repository() {
+    static MADE: Mutex<Vec<Request>> = Mutex::new(Vec::new());
+    fn create(_: &Path, request: &Request) -> Result<(), String> {
+        MADE.lock().unwrap().push(request.clone());
+        Ok(())
+    }
+    let mut rt = launch_with(
+        (900.0, 600.0),
+        Backend {
+            check: sample_ready,
+            list: list_samples,
+            create,
+            is_repo: |folder| folder.ends_with("repo"),
+            ..offline()
+        },
+    );
+    wait_until(&mut rt, loaded);
+    open_new_sandbox(&mut rt);
+    click(&mut rt, "new-more/trigger");
+    choose_in(&mut rt, Some("/Users/dev/code/notes"));
+    click(&mut rt, "new-clone");
+    assert!(
+        !rt.state.draft().unwrap().clone,
+        "not for a folder that isn't a repository"
+    );
+
+    choose_in(&mut rt, Some("/Users/dev/code/repo"));
+    click(&mut rt, "new-clone");
+    assert_eq!(
+        text_of(&rt, "new-command/value").as_deref(),
+        Some("sbx create --name codex-repo --clone codex /Users/dev/code/repo")
+    );
+    assert!(
+        rt.elements().iter().any(|e| e
+            .text
+            .as_deref()
+            .is_some_and(|t| t.contains("git fetch sandbox-codex-repo"))),
+        "it says how to bring the agent's commits over"
+    );
+
+    // Another folder that isn't a repository leaves clone mode out, and a repository brings it back.
+    choose_in(&mut rt, Some("/Users/dev/code/notes"));
+    assert_eq!(
+        text_of(&rt, "new-command/value").as_deref(),
+        Some("sbx create --name codex-notes codex /Users/dev/code/notes")
+    );
+    choose_in(&mut rt, Some("/Users/dev/code/repo"));
+    click(&mut rt, "new-create");
+    wait_until(&mut rt, |s| !s.draft().is_some_and(|d| d.creating));
+    assert_eq!(
+        MADE.lock().unwrap().as_slice(),
+        [Request {
+            name: "codex-repo".into(),
+            agent: AGENT.into(),
+            workspace: "/Users/dev/code/repo".into(),
+            folders: Vec::new(),
+            clone: true,
         }]
     );
 }

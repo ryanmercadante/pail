@@ -39,6 +39,7 @@ fn offline() -> Backend {
         check: sample_ready,
         list: list_samples,
         create: create_ok,
+        is_repo: |_| false,
         stop: |_, _| Ok(()),
         remove: |_, _| Ok(()),
         openai: |_| Ok(None),

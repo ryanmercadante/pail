@@ -721,6 +721,7 @@ mod tests {
             agent: "codex".into(),
             workspace: folder.into(),
             folders: Vec::new(),
+            clone: false,
         }
     }
 

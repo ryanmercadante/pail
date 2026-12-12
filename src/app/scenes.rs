@@ -39,6 +39,14 @@ pub(super) const SCENES: &[Scene] = &[
         draft.folders[1].read_only = false;
         draft.add_folder("/Users/dev/code/a:b".into());
     }),
+    ("new-sandbox-clone", |s| {
+        sample_scene(s, None);
+        let draft = new_form(s);
+        draft.choose("/Users/dev/code/My Website".into());
+        draft.more = true;
+        draft.repo = true;
+        draft.clone = true;
+    }),
     ("new-sandbox-taken", |s| {
         sample_scene(s, None);
         new_form(s).choose("/Users/dev/code/pail".into())

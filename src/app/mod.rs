@@ -27,7 +27,7 @@ use rune::{
 use rune_kit::shell::{PaneState, Sidebar, SidebarRow, SplitView};
 use rune_kit::{IconButton, IconButtonVariant, Kit};
 
-use crate::cli::{rex, sbx, session};
+use crate::cli::{git, rex, sbx, session};
 use crate::sandbox::{self, Request, Sandbox};
 use crate::ui::{
     accounts, detail, inventory, new_sandbox, remove, settings, setup, shortcuts, status,
@@ -56,6 +56,8 @@ struct Backend {
     list: fn(&Path) -> Result<Vec<Sandbox>, String>,
     /// `sbx create`, for the request.
     create: fn(&Path, &Request) -> Result<(), String>,
+    /// Whether a folder is a Git repository, which clone mode needs.
+    is_repo: fn(&Path) -> bool,
     /// `sbx stop`.
     stop: fn(&Path, &str) -> Result<(), String>,
     /// `sbx rm`.
@@ -80,6 +82,7 @@ const SBX: Backend = Backend {
     check: sbx::check,
     list: sbx::list,
     create: sbx::create,
+    is_repo: git::is_repo,
     stop: sbx::stop,
     remove: sbx::remove,
     openai: sbx::openai_account,
