@@ -163,11 +163,17 @@ fn create_with(sbx: &Path, request: &Request, timeout: Duration) -> Result<(), S
         .collect();
     match run(sbx, &args, timeout) {
         Ok(out) if out.status.success() => Ok(()),
-        Ok(mut out) if !request.env_files.is_empty() && mentions_env_file(&out) => {
-            // Whatever sbx printed is wiped unread: it can repeat the line it stopped at.
+        Ok(mut out) if !request.env_files.is_empty() => {
+            // Whatever sbx printed is wiped unread: it can repeat a line of an env file, and
+            // there's no telling every way it might, so none of it is shown.
+            let said = if mentions_env_file(&out) {
+                ENV_FILE_REFUSED.into()
+            } else {
+                format!("{CREATE_FAILED_WITH_ENV} ({})", out.status)
+            };
             out.stdout.zeroize();
             out.stderr.zeroize();
-            Err(ENV_FILE_REFUSED.into())
+            Err(said)
         }
         Ok(out) => Err(from_the_error(failure(&out))),
         Err(e) => Err(not_run(sbx, e)),
@@ -178,6 +184,9 @@ fn create_with(sbx: &Path, request: &Request, timeout: Duration) -> Result<(), S
 /// a line of the file, and with it a secret. Pail checks the files first, so this is rare.
 pub const ENV_FILE_REFUSED: &str =
     "sbx couldn't read an env file. Check that each line is NAME=value, then try again.";
+
+/// What any other create sbx refused with env files says, in place of what sbx printed.
+pub const CREATE_FAILED_WITH_ENV: &str = "sbx didn't create the sandbox. With env files, Pail doesn't show what sbx said, since it can repeat a line of one.";
 
 /// Whether sbx's output is about an env file: `error: read env-file: ...`, as v0.56.0 says it.
 /// Searched as bytes, so no copy of it is left behind to wipe.
@@ -985,6 +994,16 @@ mod tests {
         };
         let said = create_with(&refused, &with_env, TIMEOUT).unwrap_err();
         assert_eq!(said, ENV_FILE_REFUSED);
+        assert!(!said.contains("sk-secret"));
+        // Nor when sbx says it some other way: with env files, nothing sbx printed is shown.
+        let reworded = d.file(
+            "reworded",
+            "sbx",
+            "#!/bin/sh\necho \"error: bad variable on line '=sk-secret'\" >&2\nexit 1\n",
+            0o755,
+        );
+        let said = create_with(&reworded, &with_env, TIMEOUT).unwrap_err();
+        assert!(said.starts_with(CREATE_FAILED_WITH_ENV), "{said}");
         assert!(!said.contains("sk-secret"));
     }
 
