@@ -4,7 +4,8 @@
 //! environment. Some of sbx's errors repeat the line they stopped at, and a line can hold a
 //! secret, so Pail checks the file first, and says what's wrong by line number alone. It keeps
 //! the variables' names, to show what the file sets, and never their values: the file's bytes are
-//! wiped once checked.
+//! wiped once checked. A name has to be one a shell could set, since a line that isn't NAME=value,
+//! like a pasted URL or token, would otherwise be shown as a name.
 
 use std::io::Read;
 use std::path::Path;
@@ -120,6 +121,13 @@ fn check_bytes(bytes: &[u8]) -> Result<Summary, String> {
         if name.is_empty() {
             return Err(format!("Line {n} has no name before its =."));
         }
+        // sbx takes any name without a space, but a name that isn't one a shell could set is a
+        // line that isn't NAME=value at all, like a pasted URL or token, and Pail shows names.
+        if !is_variable_name(name) {
+            return Err(format!(
+                "Line {n} isn't NAME=value. A name is letters, digits and _, starting with a letter or _."
+            ));
+        }
         if !has_value {
             summary.bare += 1;
         } else if !summary.names.iter().any(|known| known == name) {
@@ -127,6 +135,15 @@ fn check_bytes(bytes: &[u8]) -> Result<Summary, String> {
         }
     }
     Ok(summary)
+}
+
+/// A name as a shell writes one: letters, digits and `_`, not starting with a digit.
+fn is_variable_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 #[cfg(test)]
@@ -155,7 +172,11 @@ mod tests {
         assert_eq!(check_bytes(b"").unwrap(), Summary::default());
     }
 
-    /// Each as sbx v0.56.0 refused it, but said by line number, never with the line.
+    const NOT_NAME_VALUE: &str =
+        "Line 1 isn't NAME=value. A name is letters, digits and _, starting with a letter or _.";
+
+    /// Each as sbx v0.56.0 refused it, or as Pail does since it shows names, said by line number,
+    /// never with the line.
     #[test]
     fn says_what_sbx_would_refuse_without_repeating_the_line() {
         for (file, said) in [
@@ -168,6 +189,14 @@ mod tests {
                 "Line 1 has a space in its name. Each line is NAME=value, without export.",
             ),
             ("=sk-secret\n", "Line 1 has no name before its =."),
+            // A pasted URL or token isn't a name, and would be shown as one.
+            (
+                "postgres://admin:sk-secret@db/app?sslmode=require\n",
+                NOT_NAME_VALUE,
+            ),
+            ("c2stc2VjcmV0sk-secret==\n", NOT_NAME_VALUE),
+            ("sk-secret\n", NOT_NAME_VALUE),
+            ("1PASSWORD=sk-secret\n", NOT_NAME_VALUE),
         ] {
             let got = check_bytes(file.as_bytes()).unwrap_err();
             assert_eq!(got, said);
