@@ -83,7 +83,7 @@ impl Account {
             Account::Stored(kind) if kind == "service" => "API key saved".into(),
             Account::Stored(kind) if kind.to_ascii_lowercase().contains("oauth") => match service {
                 Service::OpenAi => "Signed in with ChatGPT".into(),
-                Service::Anthropic => "Signed in".into(),
+                Service::Anthropic => "Signed in with Claude".into(),
             },
             Account::Stored(kind) => format!("Set up ({kind})"),
             Account::Failed(message) => format!("Couldn't check: {message}"),
@@ -131,51 +131,62 @@ pub struct Section<S> {
     pub remove: fn(&mut S, Service, &mut Tx),
 }
 
-/// The Accounts page of Settings: a section for each service.
+/// The Accounts page of Settings: one card with a row for each service, then what sbx does with
+/// them, which is the same for all.
 pub fn section<S: 'static>(a: Section<S>, k: &Kit) -> El {
-    let mut page = col().w_full().gap(24.0);
-    for service in Service::ALL {
-        page = page.child(service_section(&a, service, k));
-        if service == Service::OpenAi && a.accounts.get(service).mentions_opencode() {
-            page = page.child(
-                col()
-                    .key("account-opencode")
-                    .w_full()
-                    .gap(4.0)
-                    .child(
-                        text("OpenCode")
-                            .font(k.ty.small_medium)
-                            .color(k.c.text_muted),
-                    )
-                    .child(settings::description(k, OPENCODE_NOTE).selectable(true)),
-            );
-        }
-    }
-    page
+    let rows = Service::ALL
+        .into_iter()
+        .flat_map(|service| service_rows(&a, service, k))
+        .collect();
+    // The page spaces its children apart; the note belongs to the card, so they're one child.
+    col().w_full().child(
+        col()
+            .w_full()
+            .gap(10.0)
+            .child(settings::section(k, "accounts", "Sign-ins", rows))
+            .child(settings::description(k, ABOUT).key("accounts-about")),
+    )
 }
 
-/// One service's section: how its account is set up, and what can be done about it.
-fn service_section<S: 'static>(a: &Section<S>, service: Service, k: &Kit) -> El {
+/// What sbx does with every account, said once under them.
+pub const ABOUT: &str = "Agents sign in with these in every sandbox. sbx keeps them on your Mac and adds them to the agent's requests as they leave, so they never enter a sandbox. A change applies straight away, running sandboxes included.";
+
+/// One service's rows: how its account is set up and what can be done about it, then the key
+/// being typed for it and why a change failed, while there are.
+fn service_rows<S: 'static>(a: &Section<S>, service: Service, k: &Kit) -> Vec<El> {
     let id = service.id();
     let account = a.accounts.get(service);
     let status_ink = if matches!(account, Account::Failed(_)) {
         k.c.danger.fg
     } else {
-        k.c.text_base
+        k.c.text_muted
     };
-    let about = format!(
-        "{} signs in with this in every sandbox. sbx keeps it on your Mac and adds it to the agent's requests as they leave, so it never enters a sandbox. A change applies straight away, running sandboxes included.",
-        service.agent().label()
-    );
-    let copy = col()
-        .gap(2.0)
+    let name = row()
+        .gap(8.0)
+        .center_y()
+        .child(settings::title(k, service.label()))
         .child(
-            settings::title(k, account.describe(service))
-                .key(format!("account-{id}-status"))
-                .color(status_ink)
-                .selectable(true),
-        )
-        .child(settings::description(k, about));
+            text(service.agent().label())
+                .font(k.ty.small)
+                .color(k.c.text_faint),
+        );
+    let mut copy = col().gap(2.0).child(name).child(
+        settings::description(k, account.describe(service))
+            .key(format!("account-{id}-status"))
+            .color(status_ink)
+            .selectable(true),
+    );
+    if service == Service::OpenAi && account.mentions_opencode() {
+        copy = copy.child(
+            text(OPENCODE_NOTE)
+                .key("account-opencode")
+                .font(k.ty.small)
+                .color(k.c.text_faint)
+                .wrap()
+                .selectable(true)
+                .mt(4.0),
+        );
+    }
 
     let typing = a.key.as_ref().filter(|(s, _)| *s == service);
     let (use_key, remove) = (a.use_key, a.remove);
@@ -291,12 +302,12 @@ fn service_section<S: 'static>(a: &Section<S>, service: Service, k: &Kit) -> El 
             ),
         );
     }
-    settings::section(k, &format!("accounts-{id}"), service.label(), rows)
+    rows
 }
 
 /// sbx swaps its ChatGPT sign-in into OpenCode's requests, but OpenCode only sends them to ChatGPT
 /// once it has a ChatGPT login of its own. Signing in again there can cancel sbx's.
-pub const OPENCODE_NOTE: &str = "With a ChatGPT sign-in, OpenCode also needs its own ChatGPT login, once in each sandbox: /connect, then OpenAI, then Codex device code. Signing in there again can sign out the one here.";
+pub const OPENCODE_NOTE: &str = "With a ChatGPT sign-in, OpenCode needs its own ChatGPT login as well, once in each sandbox: /connect, then OpenAI, then Codex device code. Signing in there again can sign out the one here.";
 
 #[cfg(test)]
 mod tests {
@@ -327,6 +338,11 @@ mod tests {
         assert_eq!(
             none.get(Service::Anthropic).describe(Service::Anthropic),
             "Not set up. Sign in with /login in Claude Code instead."
+        );
+        assert_eq!(
+            Account::Stored("oauth".into()).describe(Service::Anthropic),
+            "Signed in with Claude",
+            "Claude Code's /login in a sandbox, which sbx keeps"
         );
         assert_eq!(
             Account::Stored("something-new".into()).describe(Service::OpenAi),
