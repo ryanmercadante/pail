@@ -31,6 +31,7 @@ use rune_kit::{IconButton, IconButtonVariant, Kit};
 use crate::agent::{Agent, Service};
 use crate::cli::host::{self, Host};
 use crate::cli::{git, rex, sbx, session};
+use crate::env_file;
 use crate::sandbox::{self, Port, Request, Sandbox};
 use crate::ui::{
     accounts, detail, inventory, new_sandbox, ports, remove, settings, setup, shortcuts, status,
@@ -62,6 +63,8 @@ struct Backend {
     create: fn(&Path, &Request) -> Result<(), String>,
     /// Whether a folder is a Git repository, which clone mode needs.
     is_repo: fn(&Path) -> bool,
+    /// Reads an env file for what it sets, or what sbx would refuse in it.
+    env_file: fn(&Path) -> Result<env_file::Summary, String>,
     /// This Mac's CPUs and memory.
     host: fn() -> Host,
     /// `sbx stop`.
@@ -95,6 +98,7 @@ const SBX: Backend = Backend {
     list: sbx::list,
     create: sbx::create,
     is_repo: git::is_repo,
+    env_file: env_file::check,
     host: host::find,
     stop: sbx::stop,
     remove: sbx::remove,

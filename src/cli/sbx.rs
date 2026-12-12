@@ -163,9 +163,29 @@ fn create_with(sbx: &Path, request: &Request, timeout: Duration) -> Result<(), S
         .collect();
     match run(sbx, &args, timeout) {
         Ok(out) if out.status.success() => Ok(()),
+        Ok(mut out) if !request.env_files.is_empty() && mentions_env_file(&out) => {
+            // Whatever sbx printed is wiped unread: it can repeat the line it stopped at.
+            out.stdout.zeroize();
+            out.stderr.zeroize();
+            Err(ENV_FILE_REFUSED.into())
+        }
         Ok(out) => Err(from_the_error(failure(&out))),
         Err(e) => Err(not_run(sbx, e)),
     }
+}
+
+/// What a create sbx refused for an env file says, in place of what sbx printed, which can repeat
+/// a line of the file, and with it a secret. Pail checks the files first, so this is rare.
+pub const ENV_FILE_REFUSED: &str =
+    "sbx couldn't read an env file. Check that each line is NAME=value, then try again.";
+
+/// Whether sbx's output is about an env file: `error: read env-file: ...`, as v0.56.0 says it.
+/// Searched as bytes, so no copy of it is left behind to wipe.
+fn mentions_env_file(out: &Output) -> bool {
+    [&out.stdout, &out.stderr].iter().any(|said| {
+        said.windows(8)
+            .any(|w| w == b"env-file" || w == b"env file")
+    })
 }
 
 /// Stops the sandbox named `name`, ending any session open in it; `sbx run` starts it again. A
@@ -876,6 +896,7 @@ mod tests {
             clone: false,
             cpus: None,
             memory_mib: None,
+            env_files: Vec::new(),
         }
     }
 
@@ -927,6 +948,44 @@ mod tests {
             ..request("codex-site", &folder)
         };
         assert_eq!(create_with(&sbx, &request, TIMEOUT), Ok(()));
+    }
+
+    #[test]
+    fn env_files_go_by_path_before_the_agent() {
+        let d = Dir::new("create-env");
+        let folder = d.0.join("site");
+        let (first, second) = (d.0.join("My Env/.env"), d.0.join("local.env"));
+        // Exits 3 unless each file follows its own --env-file, before the agent.
+        let script = format!(
+            "#!/bin/sh\n[ $# -eq 11 ] && [ \"$6 $8\" = '--env-file --env-file' ] && [ \"$7\" = '{}' ] && [ \"$9\" = '{}' ] && [ \"${{10}}\" = codex ] || exit 3\n",
+            first.display(),
+            second.display()
+        );
+        let sbx = d.file("bin dir", "sbx", &script, 0o755);
+        let request = Request {
+            env_files: vec![first, second],
+            ..request("codex-site", &folder)
+        };
+        assert_eq!(create_with(&sbx, &request, TIMEOUT), Ok(()));
+    }
+
+    /// sbx v0.56.0 repeats the line it stopped at for some env files; Pail doesn't.
+    #[test]
+    fn a_refused_env_file_isnt_repeated() {
+        let d = Dir::new("create-env-refused");
+        let refused = d.file(
+            "refused",
+            "sbx",
+            "#!/bin/sh\necho \"error: read env-file: invalid env file (/x/.env): no variable name on line '=sk-secret'\" >&2\necho '  try: sbx create --help' >&2\nexit 1\n",
+            0o755,
+        );
+        let with_env = Request {
+            env_files: vec!["/x/.env".into()],
+            ..request("pail", Path::new("/tmp"))
+        };
+        let said = create_with(&refused, &with_env, TIMEOUT).unwrap_err();
+        assert_eq!(said, ENV_FILE_REFUSED);
+        assert!(!said.contains("sk-secret"));
     }
 
     #[test]

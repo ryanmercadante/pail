@@ -173,6 +173,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                         cancel: cancel_new_sandbox,
                         choose: choose_folder,
                         add_folder,
+                        add_env_file,
                         create,
                     },
                 ),

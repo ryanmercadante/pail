@@ -182,5 +182,10 @@ pub(super) fn focus_changed(s: &mut State, focused: bool, tx: &mut Tx) {
         if s.settings_open() || !s.accounts.all_stored() {
             start_account_check(s)
         }
+        // Back from fixing an env file, say.
+        let check = s.backend.env_file;
+        if let Some(draft) = s.draft_mut().filter(|d| !d.creating) {
+            draft.recheck_env_files(check)
+        }
     }
 }

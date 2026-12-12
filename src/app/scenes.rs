@@ -197,6 +197,51 @@ pub(super) const SCENES: &[Scene] = &[
         sample_scene(s, Some("codex-pail"));
         missing_workspace(s, "codex-pail")
     }),
+    ("new-sandbox-env", |s| {
+        sample_scene(s, None);
+        let draft = new_form(s);
+        draft.choose("/Users/dev/code/My Website".into());
+        draft.more = true;
+        draft.add_env_file(
+            "/Users/dev/code/My Website/.env".into(),
+            Ok(env_file::Summary {
+                names: [
+                    "API_URL",
+                    "DATABASE_URL",
+                    "STRIPE_KEY",
+                    "DEBUG",
+                    "PORT",
+                    "NODE_ENV",
+                ]
+                .map(String::from)
+                .to_vec(),
+                bare: 0,
+            }),
+        );
+        draft.add_env_file(
+            "/Users/dev/code/My Website/old.env".into(),
+            Err("Line 3 has a space in its name. Each line is NAME=value, without export.".into()),
+        );
+        // The window coming to the front reads them again: as they were, not from this Mac.
+        s.backend.env_file = |path| match path.file_name().and_then(|n| n.to_str()) {
+            Some(".env") => Ok(env_file::Summary {
+                names: [
+                    "API_URL",
+                    "DATABASE_URL",
+                    "STRIPE_KEY",
+                    "DEBUG",
+                    "PORT",
+                    "NODE_ENV",
+                ]
+                .map(String::from)
+                .to_vec(),
+                bare: 0,
+            }),
+            _ => Err(
+                "Line 3 has a space in its name. Each line is NAME=value, without export.".into(),
+            ),
+        };
+    }),
     ("new-sandbox-shell", |s| {
         sample_scene(s, None);
         let draft = new_form(s);

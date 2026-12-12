@@ -674,6 +674,7 @@ fn extra_folders_are_added_set_and_removed_before_create_passes_them() {
             clone: false,
             cpus: None,
             memory_mib: None,
+            env_files: Vec::new(),
         }]
     );
 }
@@ -738,6 +739,7 @@ fn clone_mode_is_offered_only_for_a_git_repository() {
             clone: true,
             cpus: None,
             memory_mib: None,
+            env_files: Vec::new(),
         }]
     );
 }
@@ -805,4 +807,101 @@ fn cpus_and_memory_are_checked_against_this_mac_before_create_passes_them() {
         (made.len(), made[0].cpus, made[0].memory_mib),
         (1, Some(4), Some(6144))
     );
+}
+
+#[test]
+fn env_files_show_their_names_never_their_values_and_go_to_sbx_by_path() {
+    static MADE: Mutex<Vec<Request>> = Mutex::new(Vec::new());
+    fn create(_: &Path, request: &Request) -> Result<(), String> {
+        MADE.lock().unwrap().push(request.clone());
+        Ok(())
+    }
+    let dir = std::env::temp_dir().join(format!("pail test {}-env-files", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (env, bad) = (dir.join(".env"), dir.join("bad.env"));
+    std::fs::write(
+        &env,
+        "# for the site\nAPI_URL=http://localhost\nTOKEN=sk-secret-1\n",
+    )
+    .unwrap();
+    std::fs::write(&bad, "OK=1\nexport TOKEN=sk-secret-2\n").unwrap();
+
+    let mut rt = launch_with(
+        (900.0, 1000.0),
+        Backend {
+            check: sample_ready,
+            create,
+            ..offline()
+        },
+    );
+    wait_until(&mut rt, loaded);
+    open_new_sandbox(&mut rt);
+    choose_in(&mut rt, Some(dir.to_str().unwrap()));
+    click(&mut rt, "new-more/trigger");
+
+    click(&mut rt, "new-add-env-file");
+    let (kind, options) = rt.file_dialog().expect("the file picker is open");
+    assert_eq!(kind, rune::FileDialogKind::Open);
+    assert_eq!(
+        options.directory.as_deref(),
+        Some(dir.as_path()),
+        "in the workspace"
+    );
+    rt.resolve_file_dialog(Some(env.clone())).unwrap();
+    settle(&mut rt);
+    assert_eq!(
+        text_of(&rt, "new-env-0/new-env-sets").as_deref(),
+        Some("Sets API_URL and TOKEN.")
+    );
+
+    click(&mut rt, "new-add-env-file");
+    rt.resolve_file_dialog(Some(bad.clone())).unwrap();
+    settle(&mut rt);
+    assert_eq!(
+        text_of(&rt, "new-env-1/new-env-problem").as_deref(),
+        Some("Line 2 has a space in its name. Each line is NAME=value, without export.")
+    );
+    let shown: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(
+        !shown.iter().any(|t| t.contains("sk-secret")),
+        "no value is ever on screen"
+    );
+    click(&mut rt, "new-create");
+    assert!(
+        MADE.lock().unwrap().is_empty(),
+        "not with a file sbx would refuse"
+    );
+
+    click(&mut rt, "new-env-remove-1");
+    let name = rt.state.draft().unwrap().name.text.clone();
+    assert_eq!(
+        text_of(&rt, "new-command/value"),
+        Some(format!(
+            "sbx create --name {name} --env-file {} codex {}",
+            crate::cli::shell::quoted(env.to_str().unwrap()),
+            crate::cli::shell::quoted(dir.to_str().unwrap())
+        ))
+    );
+
+    // Read again at Create, as sbx is about to: a file broken since is caught.
+    std::fs::write(&env, "=sk-secret-3\n").unwrap();
+    click(&mut rt, "new-create");
+    assert!(MADE.lock().unwrap().is_empty());
+    assert_eq!(
+        text_of(&rt, "new-env-0/new-env-problem").as_deref(),
+        Some("Line 1 has no name before its =.")
+    );
+    // Fixed in an editor; coming back to Pail reads it again.
+    std::fs::write(&env, "API_URL=http://localhost\n").unwrap();
+    focus_window(&mut rt);
+    settle(&mut rt);
+    assert_eq!(
+        text_of(&rt, "new-env-0/new-env-sets").as_deref(),
+        Some("Sets API_URL.")
+    );
+    click(&mut rt, "new-create");
+    wait_until(&mut rt, |s| !s.draft().is_some_and(|d| d.creating));
+    assert_eq!(MADE.lock().unwrap()[0].env_files, [env]);
+    let _ = std::fs::remove_dir_all(&dir);
 }

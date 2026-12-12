@@ -58,6 +58,9 @@ pub struct Request {
     /// `--memory`, in MiB. `None` leaves it to sbx, which gives half the Mac's memory, from 512 MiB
     /// to 32 GiB.
     pub memory_mib: Option<u64>,
+    /// `--env-file`, each: files of environment variables sbx reads once, at create, and keeps
+    /// with the sandbox. A later file wins over an earlier one.
+    pub env_files: Vec<PathBuf>,
 }
 
 /// A folder besides the workspace. The agent sees it at the same path as on the Mac.
@@ -69,9 +72,10 @@ pub struct Folder {
 }
 
 impl Request {
-    /// `sbx create`'s arguments for this sandbox: the name, then `--clone`, `--cpus` and `--memory`
-    /// when asked for, the agent, the workspace, and each extra folder as `PATH` or `PATH:ro`. Each
-    /// is passed on its own, never through a shell.
+    /// `sbx create`'s arguments for this sandbox: the name, then `--clone`, `--cpus`, `--memory`
+    /// and each `--env-file` when asked for, the agent, the workspace, and each extra folder as
+    /// `PATH` or `PATH:ro`. Each is passed on its own, never through a shell. An env file goes by
+    /// its path, so its values never appear here.
     pub fn args(&self) -> Vec<OsString> {
         let mut args: Vec<OsString> = vec!["--name".into(), self.name.clone().into()];
         if self.clone {
@@ -88,6 +92,9 @@ impl Request {
                 format!("{mib}m")
             };
             args.extend(["--memory".into(), memory.into()]);
+        }
+        for file in &self.env_files {
+            args.extend(["--env-file".into(), file.clone().into_os_string()]);
         }
         args.push(self.agent.clone().into());
         args.push(self.workspace.clone().into());

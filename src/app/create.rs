@@ -31,6 +31,17 @@ pub(super) fn find_host(s: &mut State) {
 /// selected. Does nothing while the form is incomplete or already creating, so a double-click
 /// creates once.
 pub(super) fn create(s: &mut State, _: &mut Tx) {
+    if !matches!(s.cli, Cli::Ready { .. }) {
+        return;
+    }
+    // Read again, as sbx is about to: the files may have changed since they were added.
+    let check = s.backend.env_file;
+    if let Some(draft) = s.draft_mut().filter(|d| !d.creating) {
+        draft.recheck_env_files(check);
+        if !draft.env_files_ok() {
+            return;
+        }
+    }
     let Cli::Ready { path, .. } = &s.cli else {
         return;
     };
@@ -134,6 +145,33 @@ pub(super) fn add_folder(s: &mut State, tx: &mut Tx) {
         }
         Ok(None) => {}
         Err(e) => eprintln!("pail: the folder picker failed: {}", e.0),
+    });
+}
+
+/// Add Env File…: the native file picker, starting in the workspace, where a project's `.env`
+/// usually is. The file chosen is read for what it sets; cancelling adds nothing.
+pub(super) fn add_env_file(s: &mut State, tx: &mut Tx) {
+    let beside = s.draft().and_then(|draft| {
+        draft
+            .env_files
+            .last()
+            .and_then(|f| f.path.parent())
+            .or(draft.folder.as_deref())
+    });
+    let options = FileDialogOptions {
+        title: "Choose an Env File for the New Sandbox".into(),
+        directory: beside.map(Path::to_path_buf),
+        ..FileDialogOptions::new()
+    };
+    tx.open_file(options, |s: &mut State, answer, _| match answer {
+        Ok(Some(file)) => {
+            let checked = (s.backend.env_file)(&file);
+            if let Some(draft) = s.draft_mut().filter(|d| !d.creating) {
+                draft.add_env_file(file, checked)
+            }
+        }
+        Ok(None) => {}
+        Err(e) => eprintln!("pail: the file picker failed: {}", e.0),
     });
 }
 

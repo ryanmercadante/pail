@@ -42,6 +42,7 @@ fn offline() -> Backend {
         list: list_samples,
         create: create_ok,
         is_repo: |_| false,
+        env_file: crate::env_file::check,
         host: || SAMPLE_HOST,
         stop: |_, _| Ok(()),
         remove: |_, _| Ok(()),

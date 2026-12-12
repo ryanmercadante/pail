@@ -1,6 +1,7 @@
 //! The New Sandbox dialog: a name, a folder picked in the native folder picker (which suggests a
-//! name when none was typed), the agent, Codex or Claude Code, and a closed More options section with clone mode, extra
-//! folders, CPUs and memory, with the `sbx create` command Create runs.
+//! name when none was typed), the agent (Codex, Claude Code or a shell), and a closed More options
+//! section with clone mode, extra folders, env files, CPUs and memory, with the `sbx create`
+//! command Create runs.
 
 use std::path::{Path, PathBuf};
 
@@ -13,6 +14,7 @@ use rune_kit::{
 use crate::agent::{Agent, Service};
 use crate::cli::host::Host;
 use crate::cli::shell::quoted;
+use crate::env_file::Summary;
 use crate::sandbox::{Folder, Request, Sandbox};
 use crate::ui::accounts::{Account, Accounts};
 
@@ -33,6 +35,8 @@ pub struct Draft {
     pub clone: bool,
     /// Extra folders, in the order they were added.
     pub folders: Vec<Folder>,
+    /// Env files, in the order they were added, which is the order sbx reads them in.
+    pub env_files: Vec<EnvFile>,
     /// CPUs, as typed. Empty leaves it to sbx.
     pub cpus: TextEdit,
     /// Memory in GiB (GB, as macOS writes it), as typed. Empty leaves it to sbx.
@@ -107,12 +111,43 @@ impl Draft {
         }
     }
 
+    /// Adds an env file, as `checked` found it.
+    pub fn add_env_file(&mut self, path: PathBuf, checked: Result<Summary, String>) {
+        self.env_files.push(EnvFile { path, checked });
+    }
+
+    /// Why env file `i` can't be passed to sbx, or `None` when it can.
+    pub fn env_file_problem(&self, i: usize) -> Option<String> {
+        let file = &self.env_files[i];
+        match &file.checked {
+            Err(problem) => Some(problem.clone()),
+            Ok(_) if self.env_files[..i].iter().any(|f| f.path == file.path) => {
+                Some("This file is already added.".into())
+            }
+            Ok(_) => None,
+        }
+    }
+
     /// Clone mode is asked for and the folder is a repository.
     pub fn cloning(&self) -> bool {
         self.clone && self.repo
     }
 
-    /// What to create, when the form is complete, valid and not already creating.
+    /// Whether every env file, as last read, is one sbx would take. Create reads them again and
+    /// checks this, rather than the button waiting on it, since a file is fixed outside Pail.
+    pub fn env_files_ok(&self) -> bool {
+        (0..self.env_files.len()).all(|i| self.env_file_problem(i).is_none())
+    }
+
+    /// Reads each env file again with `check`.
+    pub fn recheck_env_files(&mut self, check: fn(&Path) -> Result<Summary, String>) {
+        for file in &mut self.env_files {
+            file.checked = check(&file.path);
+        }
+    }
+
+    /// What to create, when the form is complete, valid and not already creating. Env files are
+    /// checked at Create, by [`Draft::env_files_ok`].
     pub fn to_create(&self, taken: &[Sandbox]) -> Option<Request> {
         let name = self.name.text.trim();
         let ready = !self.creating
@@ -139,8 +174,17 @@ impl Draft {
                 // As far as they're valid; Create waits until both are.
                 cpus: cpus(&self.cpus.text, self.host).unwrap_or(None),
                 memory_mib: memory(&self.memory.text, self.host).unwrap_or(None),
+                env_files: self.env_files.iter().map(|f| f.path.clone()).collect(),
             })
     }
+}
+
+/// An env file for the new sandbox, and what Pail found in it when it was last read: what it
+/// sets, or why sbx would refuse it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EnvFile {
+    pub path: PathBuf,
+    pub checked: Result<Summary, String>,
 }
 
 /// `<agent>-<folder>`, as `sbx` names a sandbox by default, with the folder lowercased and each run
@@ -266,6 +310,8 @@ pub struct Actions<S> {
     pub choose: fn(&mut S, &mut Tx),
     /// Picks an extra folder to add.
     pub add_folder: fn(&mut S, &mut Tx),
+    /// Picks an env file to add.
+    pub add_env_file: fn(&mut S, &mut Tx),
     /// Runs `sbx create`.
     pub create: fn(&mut S, &mut Tx),
 }
@@ -285,6 +331,7 @@ pub fn dialog<S: 'static>(
         cancel,
         choose,
         add_folder,
+        add_env_file,
         create,
     } = actions;
     let creating = draft.creating;
@@ -409,6 +456,7 @@ pub fn dialog<S: 'static>(
                 .gap(16.0)
                 .child(clone(draft, k, access))
                 .child(folders(draft, k, access, add_folder))
+                .child(env_files(draft, k, access, add_env_file))
                 .child(size(draft, k, access, cancel, create)),
         )
         .build(k)
@@ -635,6 +683,86 @@ fn folders<S: 'static>(
         .key("new-folders")
 }
 
+/// Env files: one row each, with what it sets or what's wrong with it, and a Remove button, then
+/// Add Env File…. Nothing changes while `sbx create` runs.
+fn env_files<S: 'static>(
+    draft: &Draft,
+    k: &Kit,
+    access: fn(&mut S) -> Option<&mut Draft>,
+    add_env_file: fn(&mut S, &mut Tx),
+) -> El {
+    let creating = draft.creating;
+    let rows = draft.env_files.iter().enumerate().map(|(i, file)| {
+        let remove = IconButton::new(&glyphs::CLOSE)
+            .variant(IconButtonVariant::Ghost)
+            .label("Remove")
+            .help("Remove this env file")
+            .disabled(creating)
+            .on_press(move |s: &mut S| {
+                if let Some(draft) = access(s).filter(|d| i < d.env_files.len()) {
+                    draft.env_files.remove(i);
+                }
+            })
+            .build(k)
+            .key(format!("new-env-remove-{i}"));
+        let line = row()
+            .w_full()
+            .gap(8.0)
+            .center_y()
+            .child(
+                text(file.path.to_string_lossy().into_owned())
+                    .key("value")
+                    .font(k.ty.ui)
+                    .color(k.c.text_base)
+                    .selectable(true)
+                    .wrap()
+                    .grow(1.0),
+            )
+            .child(remove);
+        let about = match draft.env_file_problem(i) {
+            Some(problem) => text(problem).key("new-env-problem").color(k.c.danger.fg),
+            None => text(
+                file.checked
+                    .as_ref()
+                    .map(Summary::describe)
+                    .unwrap_or_default(),
+            )
+            .key("new-env-sets")
+            .color(k.c.text_faint),
+        };
+        col()
+            .key(format!("new-env-{i}"))
+            .w_full()
+            .gap(4.0)
+            .child(line)
+            .child(about.font(k.ty.small).selectable(true).wrap())
+    });
+    let hint = text("sbx reads each file once, when it creates the sandbox, and keeps the values with it. Pail shows only the names. In the file picker, ⇧⌘. shows hidden files, like .env.")
+        .key("new-env-hint")
+        .font(k.ty.small)
+        .color(k.c.text_faint)
+        .wrap();
+    let add = row().child(
+        Button::new("Add Env File…")
+            .disabled(creating)
+            .on_press_tx(add_env_file)
+            .build(k)
+            .key("new-add-env-file"),
+    );
+    Field::new()
+        .label("Environment variables")
+        .control(
+            col()
+                .w_full()
+                .gap(8.0)
+                .child(hint)
+                .children(rows)
+                .child(add),
+        )
+        .build(k)
+        .key("new-env-files")
+}
+
 /// CPUs and memory, side by side. Return creates and Esc cancels, as in the name field.
 fn size<S: 'static>(
     draft: &Draft,
@@ -747,6 +875,7 @@ mod tests {
             clone: false,
             cpus: None,
             memory_mib: None,
+            env_files: Vec::new(),
         }
     }
 
