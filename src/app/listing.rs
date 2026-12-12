@@ -85,7 +85,7 @@ pub(super) fn start_list(s: &mut State) {
             if listed(s, answer) {
                 let created = finish_create(s);
                 // sbx ls doesn't list ports, so they're refreshed with it.
-                start_ports(s);
+                refresh_ports(s);
                 if let Some(name) = created {
                     tx.scroll_into_view(name)
                 }

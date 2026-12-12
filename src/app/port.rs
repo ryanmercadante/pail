@@ -4,22 +4,39 @@
 
 use super::*;
 
-/// Asks `sbx port ls` for the selected sandbox's ports. A list already showing for it stays up
-/// until the answer replaces it; one for another sandbox goes, with what was typed for it.
+/// Asks `sbx port ls` for the selected sandbox's ports, in place of any listing still out, as on
+/// selecting it and after a change. A list already showing for it stays up until the answer
+/// replaces it; one for another sandbox goes, with what was typed for it.
 pub(super) fn start_ports(s: &mut State) {
+    list_ports(s, true)
+}
+
+/// [`start_ports`] after each listing of the sandboxes, except while a listing of the selected
+/// sandbox's ports is out: replacing it each time would drop a `sbx port ls` slower than that.
+pub(super) fn refresh_ports(s: &mut State) {
+    list_ports(s, false)
+}
+
+fn list_ports(s: &mut State, again: bool) {
     let Cli::Ready { path, .. } = &s.cli else {
         return;
     };
     let path = path.clone();
     let Some(name) = s.selected.clone() else {
         s.ports = None;
+        s.ports_of = None;
         return;
     };
-    if s.ports.as_ref().is_none_or(|(of, _)| *of != name) {
+    if s.ports_of.as_ref() != Some(&name) {
+        s.ports_of = Some(name.clone());
         s.ports = None;
+        s.port_listing_out = false;
         s.port_entry = TextEdit::default();
         s.port_error = None;
+    } else if s.port_listing_out && !again {
+        return;
     }
+    s.port_listing_out = true;
     let (ports, attempt) = (s.backend.ports, s.port_listings.next());
     let work = {
         let name = name.clone();
@@ -29,6 +46,7 @@ pub(super) fn start_ports(s: &mut State) {
         }
     };
     if let Err(message) = in_background(s, "sbx port ls", work, ports_listed) {
+        s.port_listing_out = false;
         s.ports = Some((name, Err(message)));
     }
 }
@@ -39,6 +57,7 @@ pub(super) type PortsListed = (Attempt, String, Result<Vec<Port>, String>);
 /// Applies the latest port listing; an older one a newer has replaced is dropped.
 pub(super) fn ports_listed(s: &mut State, (attempt, name, listed): PortsListed, _: &mut Tx) {
     if attempt == s.port_listings.current() {
+        s.port_listing_out = false;
         s.ports = Some((name, listed));
     }
 }

@@ -151,6 +151,12 @@ struct State {
     /// `sbx port ls` last said.
     ports: Option<(String, Result<Vec<Port>, String>)>,
     port_listings: Seq,
+    /// The sandbox the Ports section is for, with what's typed and any error: the selected one,
+    /// as of the last listing started.
+    ports_of: Option<String>,
+    /// A port listing for [`State::ports_of`] is out. A refresh waits for it rather than replace
+    /// it, so a slow `sbx port ls` still answers.
+    port_listing_out: bool,
     /// The port being typed for the selected sandbox.
     port_entry: TextEdit,
     /// The sandbox a port is being published or unpublished for. One change at a time.
@@ -362,6 +368,8 @@ fn app_with(backend: Backend) -> rune::App<State> {
                 stop_failed: None,
                 ports: None,
                 port_listings: Seq::default(),
+                ports_of: None,
+                port_listing_out: false,
                 port_entry: TextEdit::default(),
                 port_busy: None,
                 port_error: None,

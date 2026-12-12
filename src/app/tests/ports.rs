@@ -311,3 +311,39 @@ fn each_sandbox_shows_its_own_ports() {
     wait_until(&mut rt, ports_in);
     assert_eq!(text_of(&rt, "detail-ports-none").as_deref(), Some("None"));
 }
+
+/// A `sbx port ls` slower than the list's refresh still answers, rather than be replaced by each
+/// refresh, and what's typed meanwhile stays.
+#[test]
+fn a_slow_port_listing_answers_and_keeps_whats_typed() {
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    static HOLD: Mutex<()> = Mutex::new(());
+    fn ports(_: &Path, name: &str) -> Result<Vec<Port>, String> {
+        CALLS.fetch_add(1, Ordering::SeqCst);
+        drop(HOLD.lock());
+        Ok(sandbox::sample_ports(name))
+    }
+    let hold = HOLD.lock().unwrap();
+    let mut rt = launch_with((900.0, 700.0), Backend { ports, ..offline() });
+    wait_until(&mut rt, |s| loaded(s) && CALLS.load(Ordering::SeqCst) == 1);
+    assert_eq!(
+        text_of(&rt, "detail-ports-checking").as_deref(),
+        Some("Checking…")
+    );
+    type_port(&mut rt, "3000");
+    for _ in 0..3 {
+        rt.update(|s, _| refresh(s));
+        wait_until(&mut rt, |s| !s.listing);
+    }
+    assert_eq!(
+        CALLS.load(Ordering::SeqCst),
+        1,
+        "the listing out is left to answer"
+    );
+    assert_eq!(rt.state.port_entry.text, "3000");
+
+    drop(hold);
+    wait_until(&mut rt, ports_in);
+    assert!(rt.find("detail-port-0").is_some());
+    assert_eq!(rt.state.port_entry.text, "3000", "what's typed stays");
+}
