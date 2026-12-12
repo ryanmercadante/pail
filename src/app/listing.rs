@@ -185,9 +185,8 @@ pub(super) fn focus_changed(s: &mut State, focused: bool, tx: &mut Tx) {
             start_account_check(s)
         }
         // Back from fixing an env file, say.
-        let check = s.backend.env_file;
-        if let Some(draft) = s.draft_mut().filter(|d| !d.creating) {
-            draft.recheck_env_files(check)
+        if let Some(paths) = s.draft().filter(|d| !d.creating).map(Draft::env_paths) {
+            read_env_files(s, paths)
         }
     }
 }

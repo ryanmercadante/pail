@@ -57,6 +57,14 @@ const MAX_LINE: usize = 64 * 1024;
 
 /// Reads and checks the env file at `path`: what it sets, or what sbx would refuse in it.
 pub fn check(path: &Path) -> Result<Summary, String> {
+    // Looked at before it's opened: opening a named pipe waits for a writer, maybe for good.
+    let meta = std::fs::metadata(path).map_err(unreadable)?;
+    if meta.is_dir() {
+        return Err("It's a folder, not a file.".into());
+    }
+    if !meta.is_file() {
+        return Err("It isn't a plain file, like a pipe or a device.".into());
+    }
     let file = std::fs::File::open(path).map_err(unreadable)?;
     let size = file.metadata().map(|m| m.len()).unwrap_or(0);
     if size > MAX_BYTES {
@@ -85,6 +93,7 @@ fn unreadable(e: std::io::Error) -> String {
 /// [`check`] for the file's contents, following docker/cli's `parseKeyValueFile`, which sbx uses.
 fn check_bytes(bytes: &[u8]) -> Result<Summary, String> {
     let mut summary = Summary::default();
+    let mut seen = std::collections::HashSet::new();
     // Go's line scanner: split at `\n`, drop a `\r` before it, and no empty last line.
     let mut lines: Vec<&[u8]> = bytes.split(|&b| b == b'\n').collect();
     if lines.last().is_some_and(|l| l.is_empty()) {
@@ -130,7 +139,7 @@ fn check_bytes(bytes: &[u8]) -> Result<Summary, String> {
         }
         if !has_value {
             summary.bare += 1;
-        } else if !summary.names.iter().any(|known| known == name) {
+        } else if seen.insert(name) {
             summary.names.push(name.to_owned());
         }
     }
@@ -248,6 +257,17 @@ mod tests {
             "It isn't there anymore."
         );
         assert_eq!(check(&dir).unwrap_err(), "It's a folder, not a file.");
+        // Never opened, which would wait for something to write to it.
+        let fifo = dir.join("pipe.env");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        assert_eq!(
+            check(&fifo).unwrap_err(),
+            "It isn't a plain file, like a pipe or a device."
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

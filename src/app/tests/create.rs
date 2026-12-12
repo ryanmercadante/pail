@@ -862,6 +862,14 @@ fn env_files_show_their_names_never_their_values_and_go_to_sbx_by_path() {
     .unwrap();
     std::fs::write(&bad, "OK=1\nexport TOKEN=sk-secret-2\n").unwrap();
 
+    // Env file `i` has been read, off the UI thread.
+    let read = |s: &State, i: usize| {
+        s.draft()
+            .unwrap()
+            .env_files
+            .get(i)
+            .is_some_and(|f| f.checked.is_some())
+    };
     let mut rt = launch_with(
         (900.0, 1000.0),
         Backend {
@@ -884,7 +892,7 @@ fn env_files_show_their_names_never_their_values_and_go_to_sbx_by_path() {
         "in the workspace"
     );
     rt.resolve_file_dialog(Some(env.clone())).unwrap();
-    settle(&mut rt);
+    wait_until(&mut rt, |s| read(s, 0));
     assert_eq!(
         text_of(&rt, "new-env-0/new-env-sets").as_deref(),
         Some("Sets API_URL and TOKEN.")
@@ -892,7 +900,7 @@ fn env_files_show_their_names_never_their_values_and_go_to_sbx_by_path() {
 
     click(&mut rt, "new-add-env-file");
     rt.resolve_file_dialog(Some(bad.clone())).unwrap();
-    settle(&mut rt);
+    wait_until(&mut rt, |s| read(s, 1));
     assert_eq!(
         text_of(&rt, "new-env-1/new-env-problem").as_deref(),
         Some("Line 2 has a space in its name. Each line is NAME=value, without export.")
@@ -903,6 +911,7 @@ fn env_files_show_their_names_never_their_values_and_go_to_sbx_by_path() {
         "no value is ever on screen"
     );
     click(&mut rt, "new-create");
+    wait_until(&mut rt, |s| !s.draft().unwrap().creating);
     assert!(
         MADE.lock().unwrap().is_empty(),
         "not with a file sbx would refuse"
@@ -925,6 +934,7 @@ fn env_files_show_their_names_never_their_values_and_go_to_sbx_by_path() {
     assert!(rt.find("new-env-files").is_none());
     std::fs::write(&env, "=sk-secret-3\n").unwrap();
     click(&mut rt, "new-create");
+    wait_until(&mut rt, |s| !s.draft().unwrap().creating);
     assert!(MADE.lock().unwrap().is_empty());
     assert!(rt.state.draft().unwrap().more, "More options opens for it");
     assert_eq!(
@@ -934,7 +944,12 @@ fn env_files_show_their_names_never_their_values_and_go_to_sbx_by_path() {
     // Fixed in an editor; coming back to Pail reads it again.
     std::fs::write(&env, "API_URL=http://localhost\n").unwrap();
     focus_window(&mut rt);
-    settle(&mut rt);
+    wait_until(&mut rt, |s| {
+        s.draft().unwrap().env_files[0]
+            .checked
+            .as_ref()
+            .is_some_and(|c| c.is_ok())
+    });
     assert_eq!(
         text_of(&rt, "new-env-0/new-env-sets").as_deref(),
         Some("Sets API_URL.")
@@ -943,4 +958,54 @@ fn env_files_show_their_names_never_their_values_and_go_to_sbx_by_path() {
     wait_until(&mut rt, |s| !s.draft().is_some_and(|d| d.creating));
     assert_eq!(MADE.lock().unwrap()[0].env_files, [env]);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An env file slow to read, on a network volume say, is read off the UI thread: the form says
+/// Reading… meanwhile, and Create waits for it without holding up the window.
+#[test]
+fn a_slow_env_file_is_read_without_holding_up_the_window() {
+    static HOLD: Mutex<()> = Mutex::new(());
+    static MADE: AtomicUsize = AtomicUsize::new(0);
+    fn env_file(_: &Path) -> Result<env_file::Summary, String> {
+        drop(HOLD.lock());
+        Ok(env_file::Summary {
+            names: vec!["API_URL".into()],
+            bare: 0,
+        })
+    }
+    fn create(_: &Path, _: &Request) -> Result<(), String> {
+        MADE.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+    let mut rt = launch_with(
+        (900.0, 1000.0),
+        Backend {
+            check: sample_ready,
+            env_file,
+            create,
+            ..offline()
+        },
+    );
+    wait_until(&mut rt, loaded);
+    open_new_sandbox(&mut rt);
+    choose_in(&mut rt, Some("/Users/dev/code/site"));
+    click(&mut rt, "new-more/trigger");
+
+    let hold = HOLD.lock().unwrap();
+    click(&mut rt, "new-add-env-file");
+    rt.resolve_file_dialog(Some("/Volumes/share/.env".into()))
+        .unwrap();
+    settle(&mut rt);
+    assert_eq!(
+        text_of(&rt, "new-env-0/new-env-sets").as_deref(),
+        Some("Reading…")
+    );
+    click(&mut rt, "new-create");
+    settle(&mut rt);
+    assert!(rt.state.draft().unwrap().creating);
+    assert_eq!(MADE.load(Ordering::SeqCst), 0, "not before it's read");
+
+    drop(hold);
+    wait_until(&mut rt, |s| s.draft().is_none());
+    assert_eq!(MADE.load(Ordering::SeqCst), 1);
 }

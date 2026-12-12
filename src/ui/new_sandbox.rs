@@ -111,20 +111,37 @@ impl Draft {
         }
     }
 
-    /// Adds an env file, as `checked` found it.
-    pub fn add_env_file(&mut self, path: PathBuf, checked: Result<Summary, String>) {
-        self.env_files.push(EnvFile { path, checked });
+    /// Adds an env file, to be read.
+    pub fn add_env_file(&mut self, path: PathBuf) {
+        self.env_files.push(EnvFile {
+            path,
+            checked: None,
+        });
+    }
+
+    /// The env files' paths, to read.
+    pub fn env_paths(&self) -> Vec<PathBuf> {
+        self.env_files.iter().map(|f| f.path.clone()).collect()
+    }
+
+    /// Shows what reading found, for each file still added.
+    pub fn env_files_read(&mut self, read: &[(PathBuf, Result<Summary, String>)]) {
+        for file in &mut self.env_files {
+            if let Some((_, checked)) = read.iter().find(|(path, _)| *path == file.path) {
+                file.checked = Some(checked.clone());
+            }
+        }
     }
 
     /// Why env file `i` can't be passed to sbx, or `None` when it can.
     pub fn env_file_problem(&self, i: usize) -> Option<String> {
         let file = &self.env_files[i];
         match &file.checked {
-            Err(problem) => Some(problem.clone()),
-            Ok(_) if self.env_files[..i].iter().any(|f| f.path == file.path) => {
+            Some(Err(problem)) => Some(problem.clone()),
+            _ if self.env_files[..i].iter().any(|f| f.path == file.path) => {
                 Some("This file is already added.".into())
             }
-            Ok(_) => None,
+            _ => None,
         }
     }
 
@@ -133,21 +150,9 @@ impl Draft {
         self.clone && self.repo
     }
 
-    /// Whether every env file, as last read, is one sbx would take. Create reads them again and
-    /// checks this, rather than the button waiting on it, since a file is fixed outside Pail.
-    pub fn env_files_ok(&self) -> bool {
-        (0..self.env_files.len()).all(|i| self.env_file_problem(i).is_none())
-    }
-
-    /// Reads each env file again with `check`.
-    pub fn recheck_env_files(&mut self, check: fn(&Path) -> Result<Summary, String>) {
-        for file in &mut self.env_files {
-            file.checked = check(&file.path);
-        }
-    }
-
     /// What to create, when the form is complete, valid and not already creating. Env files are
-    /// checked at Create, by [`Draft::env_files_ok`].
+    /// read and checked by Create itself, rather than the button waiting on them, since a file is
+    /// fixed outside Pail.
     pub fn to_create(&self, taken: &[Sandbox]) -> Option<Request> {
         let name = self.name.text.trim();
         let ready = !self.creating
@@ -180,12 +185,15 @@ impl Draft {
 }
 
 /// An env file for the new sandbox, and what Pail found in it when it was last read: what it
-/// sets, or why sbx would refuse it.
+/// sets, or why sbx would refuse it. `None` until it's first read, which is off the UI thread.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EnvFile {
     pub path: PathBuf,
-    pub checked: Result<Summary, String>,
+    pub checked: Option<Result<Summary, String>>,
 }
+
+/// What reading env files found, by path.
+pub type EnvFilesRead = Vec<(PathBuf, Result<Summary, String>)>;
 
 /// `<agent>-<folder>`, as `sbx` names a sandbox by default, with the folder lowercased and each run
 /// of anything but ASCII letters and digits turned into one hyphen, so it's always a valid name.
@@ -721,12 +729,11 @@ fn env_files<S: 'static>(
             .child(remove);
         let about = match draft.env_file_problem(i) {
             Some(problem) => text(problem).key("new-env-problem").color(k.c.danger.fg),
-            None => text(
-                file.checked
-                    .as_ref()
-                    .map(Summary::describe)
-                    .unwrap_or_default(),
-            )
+            None => text(match &file.checked {
+                Some(Ok(summary)) => summary.describe(),
+                Some(Err(_)) => String::new(),
+                None => "Reading…".into(),
+            })
             .key("new-env-sets")
             .color(k.c.text_faint),
         };

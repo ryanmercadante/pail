@@ -205,30 +205,7 @@ pub(super) const SCENES: &[Scene] = &[
     }),
     ("new-sandbox-env", |s| {
         sample_scene(s, None);
-        let draft = new_form(s);
-        draft.choose("/Users/dev/code/My Website".into());
-        draft.more = true;
-        draft.add_env_file(
-            "/Users/dev/code/My Website/.env".into(),
-            Ok(env_file::Summary {
-                names: [
-                    "API_URL",
-                    "DATABASE_URL",
-                    "STRIPE_KEY",
-                    "DEBUG",
-                    "PORT",
-                    "NODE_ENV",
-                ]
-                .map(String::from)
-                .to_vec(),
-                bare: 0,
-            }),
-        );
-        draft.add_env_file(
-            "/Users/dev/code/My Website/old.env".into(),
-            Err("Line 3 has a space in its name. Each line is NAME=value, without export.".into()),
-        );
-        // The window coming to the front reads them again: as they were, not from this Mac.
+        // Read as they'd be, not from this Mac, here and when the window comes to the front.
         s.backend.env_file = |path| match path.file_name().and_then(|n| n.to_str()) {
             Some(".env") => Ok(env_file::Summary {
                 names: [
@@ -247,6 +224,25 @@ pub(super) const SCENES: &[Scene] = &[
                 "Line 3 has a space in its name. Each line is NAME=value, without export.".into(),
             ),
         };
+        let read = s.backend.env_file;
+        let draft = new_form(s);
+        draft.choose("/Users/dev/code/My Website".into());
+        draft.more = true;
+        for file in [
+            "/Users/dev/code/My Website/.env",
+            "/Users/dev/code/My Website/old.env",
+        ] {
+            draft.add_env_file(file.into());
+        }
+        let found: Vec<_> = draft
+            .env_paths()
+            .into_iter()
+            .map(|path| {
+                let checked = read(&path);
+                (path, checked)
+            })
+            .collect();
+        draft.env_files_read(&found);
     }),
     ("new-sandbox-shell", |s| {
         sample_scene(s, None);

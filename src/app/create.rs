@@ -1,6 +1,7 @@
 //! The New Sandbox form: opening it, picking its folders, and creating the sandbox.
 
 use super::*;
+use crate::ui::new_sandbox::EnvFilesRead;
 
 /// New Sandbox: opens the form, with the name field focused. Not again while it's open: ⌘N comes
 /// from the menu bar, past the dialog, and a new form would lose track of a create under way.
@@ -27,38 +28,35 @@ pub(super) fn find_host(s: &mut State) {
     }
 }
 
-/// Create: runs `sbx create` for the form, then lists the sandboxes so the new one can be
-/// selected. Does nothing while the form is incomplete or already creating, so a double-click
-/// creates once. An env file sbx would refuse stops it too, and is shown, More options opening
-/// for it if it's closed.
-pub(super) fn create(s: &mut State, tx: &mut Tx) {
-    if !matches!(s.cli, Cli::Ready { .. }) {
-        return;
-    }
-    // Read again, as sbx is about to: the files may have changed since they were added.
-    let check = s.backend.env_file;
-    if let Some(draft) = s.draft_mut().filter(|d| !d.creating) {
-        draft.recheck_env_files(check);
-        if !draft.env_files_ok() {
-            draft.more = true;
-            tx.scroll_into_view("new-env-files");
-            return;
-        }
-    }
+/// Create: reads the env files again, as sbx is about to, since they may have changed since they
+/// were added, then runs `sbx create` for the form, then lists the sandboxes so the new one can be
+/// selected, all off the UI thread. Does nothing while the form is incomplete or already
+/// creating, so a double-click creates once.
+pub(super) fn create(s: &mut State, _: &mut Tx) {
     let Cli::Ready { path, .. } = &s.cli else {
         return;
     };
     let Some(request) = s.draft().and_then(|draft| draft.to_create(rows(s))) else {
         return;
     };
-    let (create, path) = (s.backend.create, path.clone());
+    let (create, check, path) = (s.backend.create, s.backend.env_file, path.clone());
     if let Some(draft) = s.draft_mut() {
         draft.creating = true;
         draft.error = None;
     }
     let work = move || {
-        let made = create(&path, &request);
-        (request.name, made)
+        let read: EnvFilesRead = request
+            .env_files
+            .iter()
+            .map(|file| (file.clone(), check(file)))
+            .collect();
+        let added_once = read
+            .iter()
+            .enumerate()
+            .all(|(i, (file, _))| !read[..i].iter().any(|(other, _)| other == file));
+        let made = (added_once && read.iter().all(|(_, checked)| checked.is_ok()))
+            .then(|| create(&path, &request));
+        (request.name, read, made)
     };
     if let Err(message) = in_background(s, "sbx create", work, created)
         && let Some(draft) = s.draft_mut()
@@ -68,16 +66,29 @@ pub(super) fn create(s: &mut State, tx: &mut Tx) {
     }
 }
 
-/// What a Create came back with: the name it tried, and whether `sbx create` made it.
-pub(super) type Created = (String, Result<(), String>);
+/// What a Create came back with: the name it tried, what its env files said, and whether `sbx
+/// create` made it, if it ran: not for an env file sbx would refuse.
+pub(super) type Created = (String, EnvFilesRead, Option<Result<(), String>>);
 
 /// A created sandbox is listed: a listing starts now, newer than any still out, and its answer
 /// closes the form and selects the sandbox ([`finish_create`]). A failure keeps the form for
-/// another try, and lists again, so a sandbox made elsewhere under that name shows as taken.
-pub(super) fn created(s: &mut State, (name, made): Created, tx: &mut Tx) {
+/// another try, and lists again, so a sandbox made elsewhere under that name shows as taken. An
+/// env file that stopped it is shown, More options opening for it if it's closed.
+pub(super) fn created(s: &mut State, (name, read, made): Created, tx: &mut Tx) {
+    if let Some(draft) = s.draft_mut() {
+        draft.env_files_read(&read)
+    }
     match made {
-        Ok(()) => s.created = Some(name),
-        Err(message) => {
+        None => {
+            if let Some(draft) = s.draft_mut() {
+                draft.creating = false;
+                draft.more = true;
+            }
+            tx.scroll_into_view("new-env-files");
+            return;
+        }
+        Some(Ok(())) => s.created = Some(name),
+        Some(Err(message)) => {
             if let Some(draft) = s.draft_mut() {
                 draft.creating = false;
                 draft.error = Some(message);
@@ -168,14 +179,41 @@ pub(super) fn add_env_file(s: &mut State, tx: &mut Tx) {
     };
     tx.open_file(options, |s: &mut State, answer, _| match answer {
         Ok(Some(file)) => {
-            let checked = (s.backend.env_file)(&file);
             if let Some(draft) = s.draft_mut().filter(|d| !d.creating) {
-                draft.add_env_file(file, checked)
+                draft.add_env_file(file.clone());
+                read_env_files(s, vec![file]);
             }
         }
         Ok(None) => {}
         Err(e) => eprintln!("pail: the file picker failed: {}", e.0),
     });
+}
+
+/// Reads env files off the UI thread, since one can be slow to read, on a network volume say,
+/// then shows what each says in the form, unless it's creating by then: Create reads them itself.
+pub(super) fn read_env_files(s: &mut State, paths: Vec<PathBuf>) {
+    if paths.is_empty() {
+        return;
+    }
+    let check = s.backend.env_file;
+    let work = {
+        let paths = paths.clone();
+        move || -> EnvFilesRead { paths.into_iter().map(|p| (p.clone(), check(&p))).collect() }
+    };
+    let apply = |s: &mut State, read: EnvFilesRead, _: &mut Tx| {
+        if let Some(draft) = s.draft_mut().filter(|d| !d.creating) {
+            draft.env_files_read(&read)
+        }
+    };
+    if let Err(message) = in_background(s, "read env files", work, apply) {
+        let read: EnvFilesRead = paths
+            .into_iter()
+            .map(|p| (p, Err(message.clone())))
+            .collect();
+        if let Some(draft) = s.draft_mut() {
+            draft.env_files_read(&read)
+        }
+    }
 }
 
 /// Cancel, Esc or a click outside the form, except while `sbx create` runs.
