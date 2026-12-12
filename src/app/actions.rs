@@ -41,10 +41,10 @@ pub(super) fn open_shell(s: &mut State, tx: &mut Tx) {
 }
 
 /// Runs `job` in the app chosen in Settings, off the UI thread, then brings that app to the
-/// front. Pressing again within [`OPEN_COOLDOWN`] seconds does nothing. A failure is kept under
-/// the job's title, which for an agent is its sandbox's name.
+/// front. Pressing again within [`OPEN_COOLDOWN`] seconds, or before it's open, does nothing. A
+/// failure is kept under the job's title, which for an agent is its sandbox's name.
 pub(super) fn launch(s: &mut State, job: session::Job, tx: &mut Tx) {
-    if s.opening_until.is_some() {
+    if s.opening() {
         return;
     }
     let (dir, rex, app) = (s.scripts.clone(), s.rex.clone(), open_in(s));
@@ -53,6 +53,7 @@ pub(super) fn launch(s: &mut State, job: session::Job, tx: &mut Tx) {
     s.open_failed = None;
     tx.wake_after_key(OPEN_WAKE, std::time::Duration::from_secs_f64(OPEN_COOLDOWN));
     let title = job.title.clone();
+    s.launching = Some(title.clone());
     // Each way ends with something for macOS to open: Terminal's script, or Rex itself.
     let work = move || {
         let opened = match (app, rex) {
@@ -66,6 +67,7 @@ pub(super) fn launch(s: &mut State, job: session::Job, tx: &mut Tx) {
         (job.title, opened)
     };
     if let Err(message) = in_background(s, "open session", work, opened) {
+        s.launching = None;
         s.open_failed = Some((title, message));
     }
 }
@@ -75,6 +77,7 @@ pub(super) fn launch(s: &mut State, job: session::Job, tx: &mut Tx) {
 pub(super) type Opened = (String, Result<(PathBuf, Option<String>), String>);
 
 pub(super) fn opened(s: &mut State, (name, opened): Opened, tx: &mut Tx) {
+    s.launching = None;
     let opened = opened.and_then(|(path, session)| {
         tx.open_path(&path)
             .map(|()| session)

@@ -405,6 +405,61 @@ fn opening_in_rex_keeps_the_session_for_stop() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Rex can take longer than Open's cooldown to answer. Open stays disabled until it does, so a
+/// second press doesn't open a second session, and so does Stop, which couldn't yet close the
+/// session it's going into.
+#[test]
+fn open_waits_for_a_slow_rex_past_its_cooldown() {
+    fn list(_: &Path) -> Result<Vec<Sandbox>, String> {
+        Ok(samples_with_running(&[LONG_NAME]))
+    }
+    let dir = std::env::temp_dir().join(format!("pail test {}-rex-slow", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let cli = dir.join("rex");
+    let script = format!(
+        "#!/bin/sh\ncase \"$1\" in\n  ls) echo '{{\"sessions\":[]}}' ;;\n  new) echo new >> '{0}/calls'; while [ ! -f '{0}/go' ]; do sleep 0.05; done; echo '{{\"session_id\":\"session:slow\"}}' ;;\n  client) echo '{{\"clients\":[]}}' ;;\nesac\n",
+        dir.display()
+    );
+    std::fs::write(&cli, script).unwrap();
+    std::fs::set_permissions(&cli, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let mut rt = launch_with((900.0, 600.0), Backend { list, ..offline() });
+    wait_until(&mut rt, loaded);
+    let rex = Rex {
+        app: dir.join("Rex.app"),
+        cli,
+    };
+    rt.update(move |s, _| {
+        s.rex = Some(rex.clone());
+        s.open_in = OpenIn::Rex;
+    });
+    click(&mut rt, "detail-open");
+    wait_until(&mut rt, |s| s.opening_until.is_none());
+    let on = menu::enabled(&rt.state);
+    assert!(
+        !on.open && !on.shell && !on.stop,
+        "the cooldown's over, but Rex hasn't answered"
+    );
+    rt.update(open_session);
+    rt.update(open_shell);
+    settle(&mut rt);
+
+    std::fs::write(dir.join("go"), "").unwrap();
+    wait_until(&mut rt, |s| s.launching.is_none());
+    assert_eq!(
+        std::fs::read_to_string(dir.join("calls")).unwrap(),
+        "new\n",
+        "one session"
+    );
+    assert_eq!(
+        rt.state.rex_sessions.get(LONG_NAME).map(String::as_str),
+        Some("session:slow")
+    );
+    let on = menu::enabled(&rt.state);
+    assert!(on.open && on.stop);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_failed_stop_says_why_on_its_sandbox_and_lists_again() {
     static LISTS: AtomicUsize = AtomicUsize::new(0);

@@ -31,12 +31,14 @@ pub(super) fn enabled(s: &State) -> Enabled {
         settings: free,
         // Not while it stops, nor without its workspace folder, which `sbx run` refuses, nor
         // within Open's cooldown.
-        open: sandbox.is_some_and(|sb| !stopping(sb) && !sb.workspace_missing)
-            && s.opening_until.is_none(),
+        open: sandbox.is_some_and(|sb| !stopping(sb) && !sb.workspace_missing) && !s.opening(),
         shell: sandbox.is_some_and(|sb| {
             !stopping(sb) && !sb.workspace_missing && sb.agent != Agent::Shell.id()
-        }) && s.opening_until.is_none(),
-        stop: sandbox.is_some_and(|sb| sb.status == "running" && !stopping(sb)),
+        }) && !s.opening(),
+        // Nor while it's being opened, since the Rex session it goes into isn't known yet.
+        stop: sandbox.is_some_and(|sb| {
+            sb.status == "running" && !stopping(sb) && s.launching.as_ref() != Some(&sb.name)
+        }),
         remove: sandbox.is_some_and(|sb| sb.status == "stopped" && !stopping(sb)),
         refresh: !matches!(s.cli, Cli::Checking),
         license: s.documents.license.is_some(),

@@ -135,6 +135,10 @@ struct State {
     refresh_failed: Option<String>,
     /// Open in Terminal was just pressed: disabled until this time on the window's clock.
     opening_until: Option<f64>,
+    /// The title of the job being opened, until Terminal's script is written or Rex answers,
+    /// however long past the cooldown that is: Open stays disabled meanwhile, and Stop for its
+    /// sandbox, which couldn't yet close the Rex session it's going into.
+    launching: Option<String>,
     /// What was opened last was a shell, so Open Shell says Opening… rather than Open.
     opening_shell: bool,
     /// The sandbox the last Open in Terminal failed for, and why.
@@ -224,6 +228,11 @@ impl Modal {
 }
 
 impl State {
+    /// Open was just pressed: within its cooldown, or still opening.
+    fn opening(&self) -> bool {
+        self.opening_until.is_some() || self.launching.is_some()
+    }
+
     /// The New Sandbox form, while it's up.
     fn draft(&self) -> Option<&Draft> {
         match &self.modal {
@@ -346,6 +355,7 @@ fn app_with(backend: Backend) -> rune::App<State> {
                 next_poll: 0.0,
                 refresh_failed: None,
                 opening_until: None,
+                launching: None,
                 opening_shell: false,
                 open_failed: None,
                 stopping: BTreeSet::new(),

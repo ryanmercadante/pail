@@ -199,7 +199,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                         sign_in: docker_sign_in,
                         diagnose,
                         app: open_in(s).label(),
-                        opening: s.opening_until.is_some(),
+                        opening: s.opening(),
                         error: s
                             .open_failed
                             .as_ref()
@@ -226,7 +226,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                         &k,
                         detail::Open {
                             app: open_in(s).label(),
-                            opening: s.opening_until.is_some(),
+                            opening: s.opening(),
                             opening_shell: s.opening_shell,
                             error: failed(&s.open_failed),
                             press: open_session,
