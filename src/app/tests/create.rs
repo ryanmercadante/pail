@@ -336,6 +336,41 @@ fn a_double_click_or_return_while_creating_creates_once() {
     assert_eq!(rt.state.selected.as_deref(), Some("my-box"));
 }
 
+/// sbx can stop answering while it creates, so no listing follows. The form closes anyway rather
+/// than say Creating… for good.
+#[test]
+fn a_create_that_finishes_after_sbx_stops_answering_closes_the_form() {
+    static GO: Mutex<()> = Mutex::new(());
+    fn create(_: &Path, _: &Request) -> Result<(), String> {
+        drop(GO.lock());
+        Ok(())
+    }
+    let mut rt = launch_with(
+        (900.0, 600.0),
+        Backend {
+            check: sample_ready,
+            create,
+            ..offline()
+        },
+    );
+    wait_until(&mut rt, loaded);
+    open_new_sandbox(&mut rt);
+    rt.paste("my-box");
+    choose_in(&mut rt, Some("/Users/dev/code/site"));
+
+    let go = GO.lock().unwrap();
+    click(&mut rt, "new-create");
+    assert!(rt.state.draft().is_some_and(|d| d.creating));
+    rt.update(|s, _| {
+        s.cli = Cli::Failed {
+            message: "sbx version didn't finish".into(),
+        }
+    });
+    drop(go);
+    wait_until(&mut rt, |s| s.draft().is_none());
+    assert_eq!(rt.state.selected.as_deref(), Some("my-box"));
+}
+
 #[test]
 fn a_name_collision_keeps_the_form_for_another_try() {
     static TRIED: Mutex<Vec<String>> = Mutex::new(Vec::new());

@@ -65,9 +65,11 @@ pub(super) fn checked(s: &mut State, (attempt, cli): (Attempt, Cli)) {
 }
 
 /// Asks `sbx ls` for the sandboxes, once the CLI is ready. A list already showing stays up until
-/// the answer replaces it.
+/// the answer replaces it. Without a ready CLI there's no listing, so a create that just finished
+/// closes its form now rather than wait for one.
 pub(super) fn start_list(s: &mut State) {
     let Cli::Ready { path, .. } = &s.cli else {
+        finish_create(s);
         return;
     };
     let (list, path, attempt) = (s.backend.list, path.clone(), s.listings.next());
