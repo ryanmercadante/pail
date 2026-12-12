@@ -29,6 +29,16 @@ pub(super) const SCENES: &[Scene] = &[
         draft.choose("/Users/dev/code/My Website".into());
         draft.more = true
     }),
+    ("new-sandbox-folders", |s| {
+        sample_scene(s, None);
+        let draft = new_form(s);
+        draft.choose("/Users/dev/code/My Website".into());
+        draft.more = true;
+        draft.add_folder("/Users/dev/code/shared-protos".into());
+        draft.add_folder("/Users/dev/Documents/design notes".into());
+        draft.folders[1].read_only = false;
+        draft.add_folder("/Users/dev/code/a:b".into());
+    }),
     ("new-sandbox-taken", |s| {
         sample_scene(s, None);
         new_form(s).choose("/Users/dev/code/pail".into())

@@ -1,4 +1,8 @@
-//! A sandbox as `sbx ls --json` lists it, and samples for snapshots and tests.
+//! A sandbox as `sbx ls --json` lists it, what `sbx create` is asked to make, and samples for
+//! snapshots and tests.
+
+use std::ffi::OsString;
+use std::path::PathBuf;
 
 use serde::{Deserialize, Deserializer};
 
@@ -20,6 +24,46 @@ pub struct Sandbox {
     /// refuses the sandbox, running or not, until the folder is back.
     #[serde(default, deserialize_with = "null_as_empty")]
     pub workspace_missing: bool,
+}
+
+/// A sandbox for `sbx create` to make.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Request {
+    pub name: String,
+    pub agent: String,
+    /// The folder the agent works in.
+    pub workspace: PathBuf,
+    /// More folders the agent can reach, after the workspace.
+    pub folders: Vec<Folder>,
+}
+
+/// A folder besides the workspace. The agent sees it at the same path as on the Mac.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Folder {
+    pub path: PathBuf,
+    /// Mounted with `:ro`, so the agent can read it but not change it.
+    pub read_only: bool,
+}
+
+impl Request {
+    /// `sbx create`'s arguments for this sandbox: the name, the agent, the workspace, then each
+    /// extra folder as `PATH` or `PATH:ro`. Each is passed on its own, never through a shell.
+    pub fn args(&self) -> Vec<OsString> {
+        let mut args: Vec<OsString> = vec![
+            "--name".into(),
+            self.name.clone().into(),
+            self.agent.clone().into(),
+            self.workspace.clone().into(),
+        ];
+        args.extend(self.folders.iter().map(|folder| {
+            let mut arg = OsString::from(&folder.path);
+            if folder.read_only {
+                arg.push(":ro")
+            }
+            arg
+        }));
+        args
+    }
 }
 
 /// sbx is written in Go, whose JSON encoder writes a nil list as `null` rather than `[]`.

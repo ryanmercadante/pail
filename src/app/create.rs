@@ -1,4 +1,4 @@
-//! The New Sandbox form: opening it, picking a folder, and creating the sandbox.
+//! The New Sandbox form: opening it, picking its folders, and creating the sandbox.
 
 use super::*;
 
@@ -19,7 +19,7 @@ pub(super) fn create(s: &mut State, _: &mut Tx) {
     let Cli::Ready { path, .. } = &s.cli else {
         return;
     };
-    let Some((name, folder)) = s.draft().and_then(|draft| draft.to_create(rows(s))) else {
+    let Some(request) = s.draft().and_then(|draft| draft.to_create(rows(s))) else {
         return;
     };
     let (create, path) = (s.backend.create, path.clone());
@@ -28,8 +28,8 @@ pub(super) fn create(s: &mut State, _: &mut Tx) {
         draft.error = None;
     }
     let work = move || {
-        let made = create(&path, &name, AGENT, &folder);
-        (name, made)
+        let made = create(&path, &request);
+        (request.name, made)
     };
     if let Err(message) = in_background(s, "sbx create", work, created)
         && let Some(draft) = s.draft_mut()
@@ -87,6 +87,32 @@ pub(super) fn choose_folder(s: &mut State, tx: &mut Tx) {
         Ok(Some(folder)) => {
             if let Some(draft) = s.draft_mut() {
                 draft.choose(folder)
+            }
+        }
+        Ok(None) => {}
+        Err(e) => eprintln!("pail: the folder picker failed: {}", e.0),
+    });
+}
+
+/// Add Folder…: the native folder picker, starting beside the last extra folder, or the
+/// workspace. The folder chosen is added read-only; cancelling adds nothing.
+pub(super) fn add_folder(s: &mut State, tx: &mut Tx) {
+    let beside = s.draft().and_then(|draft| {
+        draft
+            .folders
+            .last()
+            .map(|f| f.path.as_path())
+            .or(draft.folder.as_deref())
+    });
+    let options = FileDialogOptions {
+        title: "Choose a Folder to Add to the New Sandbox".into(),
+        directory: beside.and_then(Path::parent).map(Path::to_path_buf),
+        ..FileDialogOptions::new()
+    };
+    tx.open_folder(options, |s: &mut State, answer, _| match answer {
+        Ok(Some(folder)) => {
+            if let Some(draft) = s.draft_mut().filter(|d| !d.creating) {
+                draft.add_folder(folder)
             }
         }
         Ok(None) => {}

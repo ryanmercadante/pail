@@ -1,16 +1,17 @@
 //! The New Sandbox dialog: a name, a folder picked in the native folder picker (which suggests a
-//! name when none was typed), the agent, and a closed More options section, with the `sbx create`
-//! command Create runs.
+//! name when none was typed), the agent, and a closed More options section with extra folders,
+//! with the `sbx create` command Create runs.
 
 use std::path::{Path, PathBuf};
 
-use rune::{El, Key, KeyEvent, Mods, TextEdit, Tx, col, row, text};
+use rune::{El, Key, KeyEvent, Mods, ScrollSpec, TextEdit, Tx, col, row, text};
 use rune_kit::{
-    Button, ButtonVariant, Callout, Collapsible, Dialog, Field, Kit, Loader, TextInput,
+    Button, ButtonVariant, Callout, Collapsible, Dialog, Field, IconButton, IconButtonVariant, Kit,
+    Loader, SegmentedControl, TextInput, glyphs,
 };
 
 use crate::cli::shell::quoted;
-use crate::sandbox::Sandbox;
+use crate::sandbox::{Folder, Request, Sandbox};
 
 /// Every new sandbox runs Codex for now.
 pub const AGENT: &str = "codex";
@@ -25,6 +26,8 @@ pub struct Draft {
     suggested: String,
     /// More options is open. It starts closed, and closing it keeps what's in it.
     pub more: bool,
+    /// Extra folders, in the order they were added.
+    pub folders: Vec<Folder>,
     /// `sbx create` is running. The form stays up, unchangeable, until it answers.
     pub creating: bool,
     /// Why the last Create failed, shown until the next one.
@@ -43,14 +46,59 @@ impl Draft {
         self.folder = Some(folder);
     }
 
-    /// The name and folder to create, when the form is complete, valid and not already creating.
-    pub fn to_create(&self, taken: &[Sandbox]) -> Option<(String, PathBuf)> {
+    /// Adds an extra folder, read-only to begin with, so the agent can't change it unless asked to.
+    pub fn add_folder(&mut self, path: PathBuf) {
+        self.folders.push(Folder {
+            path,
+            read_only: true,
+        });
+    }
+
+    /// Why extra folder `i` can't be passed to sbx, or `None` when it can.
+    pub fn folder_problem(&self, i: usize) -> Option<String> {
+        let path = &self.folders[i].path;
+        if path.as_os_str().as_encoded_bytes().contains(&b':') {
+            // sbx reads `PATH:TARGET:ro`, so a colon would start a sandbox path or an option.
+            Some("sbx can't take a folder with a colon in its path.".into())
+        } else if self.folder.as_ref() == Some(path) {
+            Some("This is the sandbox's own folder.".into())
+        } else if self.folders[..i].iter().any(|f| f.path == *path) {
+            Some("This folder is already added.".into())
+        } else {
+            None
+        }
+    }
+
+    /// What to create, when the form is complete, valid and not already creating.
+    pub fn to_create(&self, taken: &[Sandbox]) -> Option<Request> {
         let name = self.name.text.trim();
-        let ready = !self.creating && name_problem(name, taken).is_none();
+        let ready = !self.creating
+            && name_problem(name, taken).is_none()
+            && (0..self.folders.len()).all(|i| self.folder_problem(i).is_none());
         self.folder
             .clone()
             .filter(|_| ready)
-            .map(|folder| (name.to_owned(), folder))
+            .map(|workspace| Request {
+                name: name.to_owned(),
+                agent: AGENT.to_owned(),
+                workspace,
+                folders: self.folders.clone(),
+            })
+    }
+
+    /// The request as typed so far, valid or not, for the command preview: once there's a name
+    /// and a folder.
+    fn preview(&self) -> Option<Request> {
+        let name = self.name.text.trim();
+        self.folder
+            .clone()
+            .filter(|_| !name.is_empty())
+            .map(|workspace| Request {
+                name: name.to_owned(),
+                agent: AGENT.to_owned(),
+                workspace,
+                folders: self.folders.clone(),
+            })
     }
 }
 
@@ -100,12 +148,13 @@ pub fn name_problem(name: &str, taken: &[Sandbox]) -> Option<String> {
 
 /// The command Create will run, quoted as it would be typed in Terminal. Pail itself passes each
 /// argument separately, never through a shell.
-pub fn command(name: &str, folder: &Path) -> String {
-    format!(
-        "sbx create --name {} {AGENT} {}",
-        quoted(name),
-        quoted(&folder.to_string_lossy())
-    )
+pub fn command(request: &Request) -> String {
+    let mut command = String::from("sbx create");
+    for arg in request.args() {
+        command.push(' ');
+        command.push_str(&quoted(&arg.to_string_lossy()));
+    }
+    command
 }
 
 /// What the form does, in the app's state.
@@ -116,6 +165,8 @@ pub struct Actions<S> {
     pub cancel: fn(&mut S),
     /// Picks a folder.
     pub choose: fn(&mut S, &mut Tx),
+    /// Picks an extra folder to add.
+    pub add_folder: fn(&mut S, &mut Tx),
     /// Runs `sbx create`.
     pub create: fn(&mut S, &mut Tx),
 }
@@ -135,6 +186,7 @@ pub fn dialog<S: 'static>(
         access,
         cancel,
         choose,
+        add_folder,
         create,
     } = actions;
     let creating = draft.creating;
@@ -221,34 +273,31 @@ pub fn dialog<S: 'static>(
                 draft.more = !draft.more
             }
         })
+        .child(folders(draft, k, access, add_folder))
         .build(k)
         .key("new-more");
-    let preview = draft
-        .folder
-        .as_deref()
-        .filter(|_| !name.is_empty())
-        .map(|folder| {
-            Field::new()
-                .label("Creates it with")
-                .control(
-                    col()
-                        .w_full()
-                        .padding(10.0)
-                        .radius(6.0)
-                        .fill(k.c.bg_deep)
-                        .border(1.0, k.c.border_muted)
-                        .child(
-                            text(command(name, folder))
-                                .key("value")
-                                .font(k.ty.mono)
-                                .color(k.c.text_base)
-                                .selectable(true)
-                                .wrap(),
-                        ),
-                )
-                .build(k)
-                .key("new-command")
-        });
+    let preview = draft.preview().map(|request| {
+        Field::new()
+            .label("Creates it with")
+            .control(
+                col()
+                    .w_full()
+                    .padding(10.0)
+                    .radius(6.0)
+                    .fill(k.c.bg_deep)
+                    .border(1.0, k.c.border_muted)
+                    .child(
+                        text(command(&request))
+                            .key("value")
+                            .font(k.ty.mono)
+                            .color(k.c.text_base)
+                            .selectable(true)
+                            .wrap(),
+                    ),
+            )
+            .build(k)
+            .key("new-command")
+    });
     let error = draft.error.as_ref().map(|message| {
         Callout::danger()
             .title("Couldn't create the sandbox")
@@ -257,7 +306,7 @@ pub fn dialog<S: 'static>(
             .build(k)
             .key("new-error")
     });
-    let body = col()
+    let fields = col()
         .key("new-sandbox")
         .w_full()
         .padding(20.0)
@@ -268,6 +317,14 @@ pub fn dialog<S: 'static>(
         .child(more)
         .children(preview)
         .children(error);
+    // Scrolls once More options holds more than the window has room for.
+    let body = col()
+        .key("new-sandbox-scroll")
+        .w_full()
+        .shrink()
+        .min_h(0.0)
+        .scroll(ScrollSpec::default())
+        .child(fields);
 
     let note = creating.then(|| {
         text("The first sandbox for an agent can take a minute while sbx downloads it.")
@@ -316,9 +373,107 @@ pub fn dialog<S: 'static>(
         .build(k, layer);
 }
 
+/// Extra folders: one row each, with whether the agent can change it and a Remove button, then
+/// Add Folder…. Nothing changes while `sbx create` runs.
+fn folders<S: 'static>(
+    draft: &Draft,
+    k: &Kit,
+    access: fn(&mut S) -> Option<&mut Draft>,
+    add_folder: fn(&mut S, &mut Tx),
+) -> El {
+    const MODES: [&str; 2] = ["Read-only", "Writable"];
+    let creating = draft.creating;
+    let rows = draft.folders.iter().enumerate().map(|(i, folder)| {
+        let mode = SegmentedControl::new(&MODES, Some(usize::from(!folder.read_only)))
+            .label("Access")
+            .fit()
+            .on_pick(move |s: &mut S, pick: usize, _: &mut Tx| {
+                if !creating && let Some(f) = access(s).and_then(|d| d.folders.get_mut(i)) {
+                    f.read_only = pick == 0
+                }
+            })
+            .build(k)
+            .key(format!("new-extra-mode-{i}"));
+        let remove = IconButton::new(&glyphs::CLOSE)
+            .variant(IconButtonVariant::Ghost)
+            .label("Remove")
+            .help("Remove this folder")
+            .disabled(creating)
+            .on_press(move |s: &mut S| {
+                if let Some(draft) = access(s).filter(|d| i < d.folders.len()) {
+                    draft.folders.remove(i);
+                }
+            })
+            .build(k)
+            .key(format!("new-extra-remove-{i}"));
+        let line = row()
+            .w_full()
+            .gap(8.0)
+            .center_y()
+            .child(
+                text(folder.path.to_string_lossy().into_owned())
+                    .key("value")
+                    .font(k.ty.ui)
+                    .color(k.c.text_base)
+                    .selectable(true)
+                    .wrap()
+                    .grow(1.0),
+            )
+            .child(mode)
+            .child(remove);
+        let problem = draft.folder_problem(i).map(|problem| {
+            text(problem)
+                .key("new-extra-problem")
+                .font(k.ty.small)
+                .color(k.c.danger.fg)
+                .wrap()
+        });
+        col()
+            .key(format!("new-extra-{i}"))
+            .w_full()
+            .gap(4.0)
+            .child(line)
+            .children(problem)
+    });
+    let hint = text("The agent sees each folder at the same path as on your Mac.")
+        .font(k.ty.small)
+        .color(k.c.text_faint)
+        .wrap();
+    let add = row().child(
+        Button::new("Add Folder…")
+            .disabled(creating)
+            .on_press_tx(add_folder)
+            .build(k)
+            .key("new-add-folder"),
+    );
+    Field::new()
+        .label("Extra folders")
+        .control(
+            col()
+                .w_full()
+                .gap(8.0)
+                .child(hint)
+                .children(rows)
+                .child(add),
+        )
+        .build(k)
+        .key("new-folders")
+        .pt(8.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A request for `name` on `folder`, with no extra folders.
+    fn request(name: &str, folder: &str) -> Request {
+        Request {
+            name: name.into(),
+            agent: AGENT.into(),
+            workspace: folder.into(),
+            folders: Vec::new(),
+        }
+    }
 
     #[test]
     fn suggests_codex_and_the_folder_name_in_sbx_name_form() {
@@ -394,16 +549,80 @@ mod tests {
     #[test]
     fn the_command_quotes_what_terminal_would_need_quoted() {
         assert_eq!(
-            command("codex-pail", Path::new("/Users/dev/pail")),
+            command(&request("codex-pail", "/Users/dev/pail")),
             "sbx create --name codex-pail codex /Users/dev/pail"
         );
         assert_eq!(
-            command("codex-my-website", Path::new("/Users/dev/My Website")),
+            command(&request("codex-my-website", "/Users/dev/My Website")),
             "sbx create --name codex-my-website codex '/Users/dev/My Website'"
         );
         assert_eq!(
-            command("x", Path::new("/Users/dev/it's")),
+            command(&request("x", "/Users/dev/it's")),
             r"sbx create --name x codex '/Users/dev/it'\''s'"
+        );
+        let with_folders = Request {
+            folders: vec![
+                Folder {
+                    path: "/Users/dev/My Docs".into(),
+                    read_only: true,
+                },
+                Folder {
+                    path: "/Users/dev/out".into(),
+                    read_only: false,
+                },
+            ],
+            ..request("codex-site", "/Users/dev/site")
+        };
+        assert_eq!(
+            command(&with_folders),
+            "sbx create --name codex-site codex /Users/dev/site '/Users/dev/My Docs:ro' /Users/dev/out"
+        );
+    }
+
+    #[test]
+    fn extra_folders_start_read_only_and_must_be_ones_sbx_can_take() {
+        let mut draft = Draft {
+            name: TextEdit::new("my-box"),
+            ..Draft::default()
+        };
+        draft.choose("/code/site".into());
+        draft.add_folder("/code/docs".into());
+        assert!(draft.folders[0].read_only, "read-only to begin with");
+        assert_eq!(draft.folder_problem(0), None);
+
+        draft.add_folder("/code/a:b".into());
+        draft.add_folder("/code/site".into());
+        draft.add_folder("/code/docs".into());
+        assert_eq!(
+            draft.folder_problem(1).as_deref(),
+            Some("sbx can't take a folder with a colon in its path.")
+        );
+        assert_eq!(
+            draft.folder_problem(2).as_deref(),
+            Some("This is the sandbox's own folder.")
+        );
+        assert_eq!(
+            draft.folder_problem(3).as_deref(),
+            Some("This folder is already added."),
+            "the second of the same folder"
+        );
+        assert_eq!(
+            draft.to_create(&[]),
+            None,
+            "Create waits while any is refused"
+        );
+
+        draft.folders.truncate(1);
+        draft.folders[0].read_only = false;
+        assert_eq!(
+            draft.to_create(&[]),
+            Some(Request {
+                folders: vec![Folder {
+                    path: "/code/docs".into(),
+                    read_only: false,
+                }],
+                ..request("my-box", "/code/site")
+            })
         );
     }
 
@@ -452,14 +671,14 @@ mod tests {
         draft.choose("/code/pail".into());
         assert_eq!(
             draft.to_create(&taken),
-            Some(("my-box".into(), "/code/pail".into()))
+            Some(request("my-box", "/code/pail"))
         );
         draft.name = TextEdit::new("codex-pail");
         assert_eq!(draft.to_create(&taken), None, "a taken name");
         draft.name = TextEdit::new(" my-box ");
         assert_eq!(
             draft.to_create(&taken),
-            Some(("my-box".into(), "/code/pail".into())),
+            Some(request("my-box", "/code/pail")),
             "trimmed"
         );
 

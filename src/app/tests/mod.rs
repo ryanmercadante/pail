@@ -11,6 +11,7 @@ mod recovery;
 mod window;
 
 use super::*;
+use crate::ui::new_sandbox::AGENT;
 use rune::{Env, Runtime};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -28,7 +29,7 @@ fn list_samples(_: &Path) -> Result<Vec<Sandbox>, String> {
     Ok(samples())
 }
 
-fn create_ok(_: &Path, _: &str, _: &str, _: &Path) -> Result<(), String> {
+fn create_ok(_: &Path, _: &Request) -> Result<(), String> {
     Ok(())
 }
 

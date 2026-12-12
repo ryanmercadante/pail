@@ -28,13 +28,13 @@ use rune_kit::shell::{PaneState, Sidebar, SidebarRow, SplitView};
 use rune_kit::{IconButton, IconButtonVariant, Kit};
 
 use crate::cli::{rex, sbx, session};
-use crate::sandbox::{self, Sandbox};
+use crate::sandbox::{self, Request, Sandbox};
 use crate::ui::{
     accounts, detail, inventory, new_sandbox, remove, settings, setup, shortcuts, status,
 };
 use accounts::Account;
 use inventory::{Inventory, Trouble};
-use new_sandbox::{AGENT, Draft};
+use new_sandbox::Draft;
 use rex::Rex;
 use sbx::Cli;
 use settings::{OpenIn, Page, Scheme};
@@ -54,8 +54,8 @@ use view::*;
 struct Backend {
     check: fn() -> Cli,
     list: fn(&Path) -> Result<Vec<Sandbox>, String>,
-    /// The CLI, the new sandbox's name, its agent and its folder.
-    create: fn(&Path, &str, &str, &Path) -> Result<(), String>,
+    /// `sbx create`, for the request.
+    create: fn(&Path, &Request) -> Result<(), String>,
     /// `sbx stop`.
     stop: fn(&Path, &str) -> Result<(), String>,
     /// `sbx rm`.

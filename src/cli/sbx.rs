@@ -9,7 +9,7 @@ use std::process::Output;
 use std::time::Duration;
 
 use crate::cli::process::{self, last_lines, not_run};
-use crate::sandbox::Sandbox;
+use crate::sandbox::{Request, Sandbox};
 use zeroize::{Zeroize, Zeroizing};
 
 /// The only supported install on macOS: `brew trust docker/tap`, then `brew install docker/tap/sbx`.
@@ -149,26 +149,16 @@ fn parse_list(json: &[u8]) -> serde_json::Result<Vec<Sandbox>> {
     Ok(serde_json::from_slice::<Option<Vec<Sandbox>>>(json)?.unwrap_or_default())
 }
 
-/// Creates a sandbox named `name` running `agent` on `folder`, which it mounts as its workspace.
-pub fn create(sbx: &Path, name: &str, agent: &str, folder: &Path) -> Result<(), String> {
-    create_with(sbx, name, agent, folder, CREATE_TIMEOUT)
+/// Creates the sandbox `request` describes: its agent on its workspace, with any extra folders.
+pub fn create(sbx: &Path, request: &Request) -> Result<(), String> {
+    create_with(sbx, request, CREATE_TIMEOUT)
 }
 
-fn create_with(
-    sbx: &Path,
-    name: &str,
-    agent: &str,
-    folder: &Path,
-    timeout: Duration,
-) -> Result<(), String> {
-    let args: [&OsStr; 6] = [
-        "create".as_ref(),
-        "--no-progress".as_ref(),
-        "--name".as_ref(),
-        name.as_ref(),
-        agent.as_ref(),
-        folder.as_ref(),
-    ];
+fn create_with(sbx: &Path, request: &Request, timeout: Duration) -> Result<(), String> {
+    let args: Vec<OsString> = ["create".into(), "--no-progress".into()]
+        .into_iter()
+        .chain(request.args())
+        .collect();
     match run(sbx, &args, timeout) {
         Ok(out) if out.status.success() => Ok(()),
         Ok(out) => Err(from_the_error(failure(&out))),
@@ -350,6 +340,7 @@ fn parse_version(json: &[u8]) -> Option<String> {
 mod tests {
     use super::*;
     use crate::cli::process::FAILURE_LINES;
+    use crate::sandbox::Folder;
     use std::ffi::OsString;
     use std::time::Instant;
 
@@ -723,6 +714,16 @@ mod tests {
         assert!(!said.contains("sk-secret"));
     }
 
+    /// A request for `name` on `folder`, with no extra folders.
+    fn request(name: &str, folder: &Path) -> Request {
+        Request {
+            name: name.into(),
+            agent: "codex".into(),
+            workspace: folder.into(),
+            folders: Vec::new(),
+        }
+    }
+
     #[test]
     fn creates_through_the_cli_passing_the_folder_as_is() {
         let d = Dir::new("create");
@@ -734,21 +735,52 @@ mod tests {
         );
         let sbx = d.file("bin dir", "sbx", &script, 0o755);
         assert_eq!(
-            create_with(&sbx, "codex-my-website", "codex", &folder, TIMEOUT),
+            create_with(&sbx, &request("codex-my-website", &folder), TIMEOUT),
             Ok(())
         );
         assert_eq!(
-            create_with(&sbx, "other", "codex", &folder, TIMEOUT),
+            create_with(&sbx, &request("other", &folder), TIMEOUT),
             Err("sbx exit status: 3".into())
         );
     }
 
     #[test]
+    fn extra_folders_follow_the_workspace_each_as_one_argument() {
+        let d = Dir::new("create-folders");
+        let folder = d.0.join("site");
+        let docs = d.0.join("My Docs");
+        let out = d.0.join("out");
+        // Exits 3 unless the folders follow the workspace, the read-only one with :ro.
+        let script = format!(
+            "#!/bin/sh\n[ $# -eq 9 ] && [ \"$7\" = '{}' ] && [ \"$8\" = '{}:ro' ] && [ \"$9\" = '{}' ] || exit 3\n",
+            folder.display(),
+            docs.display(),
+            out.display()
+        );
+        let sbx = d.file("bin dir", "sbx", &script, 0o755);
+        let request = Request {
+            folders: vec![
+                Folder {
+                    path: docs,
+                    read_only: true,
+                },
+                Folder {
+                    path: out,
+                    read_only: false,
+                },
+            ],
+            ..request("codex-site", &folder)
+        };
+        assert_eq!(create_with(&sbx, &request, TIMEOUT), Ok(()));
+    }
+
+    #[test]
     fn a_failed_create_says_what_went_wrong_from_the_error_on() {
         let d = Dir::new("create-fails");
+        let tmp = request("pail", Path::new("/tmp"));
         // What sbx v0.55.0 printed for a name already taken.
         let taken = d.file("taken", "sbx", "#!/bin/sh\necho '  ○ codex — now ships as a kit; resolving docker.io/sbx/codex:latest' >&2\necho \"error: sandbox 'pail' already exists; connect to the existing sandbox\" >&2\necho '  try: sbx run --name pail' >&2\nexit 1\n", 0o755);
-        assert_eq!(create_with(&taken, "pail", "codex", Path::new("/tmp"), TIMEOUT),
+        assert_eq!(create_with(&taken, &tmp, TIMEOUT),
             Err("error: sandbox 'pail' already exists; connect to the existing sandbox\n  try: sbx run --name pail".into()));
         let plain = d.file(
             "plain",
@@ -757,18 +789,12 @@ mod tests {
             0o755,
         );
         assert_eq!(
-            create_with(&plain, "pail", "codex", Path::new("/tmp"), TIMEOUT),
+            create_with(&plain, &tmp, TIMEOUT),
             Err("daemon not running".into())
         );
         let slow = d.file("slow", "sbx", "#!/bin/sh\nsleep 5\n", 0o755);
         assert_eq!(
-            create_with(
-                &slow,
-                "pail",
-                "codex",
-                Path::new("/tmp"),
-                Duration::from_millis(200)
-            ),
+            create_with(&slow, &tmp, Duration::from_millis(200)),
             Err("sbx create didn't finish within 0.2 seconds.".into())
         );
     }

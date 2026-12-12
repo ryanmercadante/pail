@@ -170,6 +170,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                         access: State::draft_mut,
                         cancel: cancel_new_sandbox,
                         choose: choose_folder,
+                        add_folder,
                         create,
                     },
                 ),

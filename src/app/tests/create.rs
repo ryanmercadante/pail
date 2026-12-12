@@ -173,10 +173,12 @@ fn cancel_esc_or_a_click_outside_closes_the_form_and_runs_nothing() {
 #[test]
 fn create_runs_sbx_and_selects_the_new_sandbox() {
     static MADE: Mutex<Vec<(String, String, PathBuf)>> = Mutex::new(Vec::new());
-    fn create(_: &Path, name: &str, agent: &str, folder: &Path) -> Result<(), String> {
-        MADE.lock()
-            .unwrap()
-            .push((name.into(), agent.into(), folder.into()));
+    fn create(_: &Path, request: &Request) -> Result<(), String> {
+        MADE.lock().unwrap().push((
+            request.name.clone(),
+            request.agent.clone(),
+            request.workspace.clone(),
+        ));
         Ok(())
     }
     fn list(_: &Path) -> Result<Vec<Sandbox>, String> {
@@ -224,10 +226,12 @@ fn create_runs_sbx_and_selects_the_new_sandbox() {
 #[test]
 fn more_options_starts_closed_and_changes_nothing_by_being_opened() {
     static MADE: Mutex<Vec<(String, String, PathBuf)>> = Mutex::new(Vec::new());
-    fn create(_: &Path, name: &str, agent: &str, folder: &Path) -> Result<(), String> {
-        MADE.lock()
-            .unwrap()
-            .push((name.into(), agent.into(), folder.into()));
+    fn create(_: &Path, request: &Request) -> Result<(), String> {
+        MADE.lock().unwrap().push((
+            request.name.clone(),
+            request.agent.clone(),
+            request.workspace.clone(),
+        ));
         Ok(())
     }
     let mut rt = launch_with(
@@ -276,7 +280,7 @@ fn more_options_starts_closed_and_changes_nothing_by_being_opened() {
 fn a_double_click_or_return_while_creating_creates_once() {
     static CALLS: AtomicUsize = AtomicUsize::new(0);
     static GO: Mutex<()> = Mutex::new(());
-    fn create(_: &Path, _: &str, _: &str, _: &Path) -> Result<(), String> {
+    fn create(_: &Path, _: &Request) -> Result<(), String> {
         CALLS.fetch_add(1, Ordering::SeqCst);
         drop(GO.lock());
         Ok(())
@@ -331,8 +335,9 @@ fn a_double_click_or_return_while_creating_creates_once() {
 #[test]
 fn a_name_collision_keeps_the_form_for_another_try() {
     static TRIED: Mutex<Vec<String>> = Mutex::new(Vec::new());
-    fn create(_: &Path, name: &str, _: &str, _: &Path) -> Result<(), String> {
-        TRIED.lock().unwrap().push(name.into());
+    fn create(_: &Path, request: &Request) -> Result<(), String> {
+        let name = &request.name;
+        TRIED.lock().unwrap().push(name.clone());
         if name == "codex-site" {
             return Err("error: sandbox 'codex-site' already exists; connect to the existing sandbox\n  try: sbx run --name codex-site".into());
         }
@@ -413,7 +418,7 @@ fn a_name_collision_keeps_the_form_for_another_try() {
 #[test]
 fn create_waits_for_a_name_and_a_folder() {
     static CALLS: AtomicUsize = AtomicUsize::new(0);
-    fn create(_: &Path, _: &str, _: &str, _: &Path) -> Result<(), String> {
+    fn create(_: &Path, _: &Request) -> Result<(), String> {
         CALLS.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
@@ -485,5 +490,73 @@ fn new_sandbox_warns_only_while_codex_would_start_signed_out() {
     assert!(
         rt.find("new-signed-out").is_none(),
         "not when sbx couldn't say"
+    );
+}
+
+#[test]
+fn extra_folders_are_added_set_and_removed_before_create_passes_them() {
+    static MADE: Mutex<Vec<Request>> = Mutex::new(Vec::new());
+    fn create(_: &Path, request: &Request) -> Result<(), String> {
+        MADE.lock().unwrap().push(request.clone());
+        Ok(())
+    }
+    let mut rt = launch_with(
+        (900.0, 600.0),
+        Backend {
+            check: sample_ready,
+            list: list_samples,
+            create,
+            ..offline()
+        },
+    );
+    wait_until(&mut rt, loaded);
+    open_new_sandbox(&mut rt);
+    choose_in(&mut rt, Some("/Users/dev/code/site"));
+    click(&mut rt, "new-more/trigger");
+
+    // The first starts beside the workspace, the rest beside the folder added before.
+    let starts = ["/Users/dev/code", "/Users/dev", "/Users/dev"];
+    let folders = ["/Users/dev/My Docs", "/Users/dev/out", "/Users/dev/gone"];
+    for (folder, start) in folders.into_iter().zip(starts) {
+        click(&mut rt, "new-add-folder");
+        let (_, options) = rt.file_dialog().expect("the folder picker is open");
+        assert_eq!(options.directory.as_deref(), Some(Path::new(start)));
+        rt.resolve_file_dialog(Some(folder.into())).unwrap();
+        settle(&mut rt);
+    }
+    assert_eq!(
+        text_of(&rt, "new-extra-1/value").as_deref(),
+        Some("/Users/dev/out")
+    );
+    click(&mut rt, "new-extra-mode-1/segment1");
+    click(&mut rt, "new-extra-remove-2");
+    assert_eq!(
+        text_of(&rt, "new-command/value").as_deref(),
+        Some(
+            "sbx create --name codex-site codex /Users/dev/code/site '/Users/dev/My Docs:ro' /Users/dev/out"
+        )
+    );
+
+    // Closing More options keeps the folders.
+    click(&mut rt, "new-more/trigger");
+    click(&mut rt, "new-create");
+    wait_until(&mut rt, |s| !s.draft().is_some_and(|d| d.creating));
+    assert_eq!(
+        MADE.lock().unwrap().as_slice(),
+        [Request {
+            name: "codex-site".into(),
+            agent: AGENT.into(),
+            workspace: "/Users/dev/code/site".into(),
+            folders: vec![
+                sandbox::Folder {
+                    path: "/Users/dev/My Docs".into(),
+                    read_only: true,
+                },
+                sandbox::Folder {
+                    path: "/Users/dev/out".into(),
+                    read_only: false,
+                },
+            ],
+        }]
     );
 }
