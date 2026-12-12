@@ -47,6 +47,14 @@ pub(super) const SCENES: &[Scene] = &[
         draft.repo = true;
         draft.clone = true;
     }),
+    ("new-sandbox-size", |s| {
+        sample_scene(s, None);
+        let draft = new_form(s);
+        draft.choose("/Users/dev/code/My Website".into());
+        draft.more = true;
+        draft.cpus = TextEdit::new("4");
+        draft.memory = TextEdit::new("64");
+    }),
     ("new-sandbox-taken", |s| {
         sample_scene(s, None);
         new_form(s).choose("/Users/dev/code/pail".into())
@@ -181,6 +189,12 @@ pub(super) const SCENES: &[Scene] = &[
     }),
 ];
 
+/// The Mac snapshots and tests pretend to run on.
+pub(super) const SAMPLE_HOST: Host = Host {
+    cpus: 8,
+    memory_mib: 16 * 1024,
+};
+
 /// A CLI that answered, for snapshots and tests.
 pub(super) fn sample_ready() -> Cli {
     Cli::Ready {
@@ -192,6 +206,7 @@ pub(super) fn sample_ready() -> Cli {
 /// The samples listed, with `selected` (or the first) selected.
 pub(super) fn sample_scene(s: &mut State, selected: Option<&str>) {
     s.cli = sample_ready();
+    s.host = SAMPLE_HOST;
     listed(s, (s.listings.current(), Ok(sandbox::samples())));
     if let Some(name) = selected {
         s.selected = Some(name.into())
@@ -213,6 +228,6 @@ pub(super) fn missing_workspace(s: &mut State, name: &str) {
 
 /// Opens an empty New Sandbox form and returns it.
 fn new_form(s: &mut State) -> &mut Draft {
-    s.modal = Modal::NewSandbox(Draft::default());
+    s.modal = Modal::NewSandbox(Draft::new(s.host));
     s.draft_mut().expect("just opened")
 }

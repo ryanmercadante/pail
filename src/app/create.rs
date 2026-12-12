@@ -8,8 +8,23 @@ pub(super) fn new_sandbox(s: &mut State, tx: &mut Tx) {
     if !menu::enabled(s).new_sandbox {
         return;
     }
-    s.modal = Modal::NewSandbox(Draft::default());
+    s.modal = Modal::NewSandbox(Draft::new(s.host));
     tx.focus("new-name", false);
+}
+
+/// Finds this Mac's CPUs and memory, which New Sandbox needs to check what's typed, once at launch.
+pub(super) fn find_host(s: &mut State) {
+    let host = s.backend.host;
+    let found = |s: &mut State, found: Host, _: &mut Tx| {
+        s.host = found;
+        // A form opened before the answer.
+        if let Some(draft) = s.draft_mut() {
+            draft.host = found
+        }
+    };
+    if let Err(message) = in_background(s, "sysctl", host, found) {
+        eprintln!("pail: {message}")
+    }
 }
 
 /// Create: runs `sbx create` for the form, then lists the sandboxes so the new one can be

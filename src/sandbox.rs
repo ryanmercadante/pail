@@ -38,6 +38,11 @@ pub struct Request {
     /// `--clone`: the agent works on a private clone of the workspace's repository, inside the
     /// sandbox, and the workspace itself is mounted read-only.
     pub clone: bool,
+    /// `--cpus`. `None` leaves it to sbx, which gives a sandbox all the Mac's CPUs.
+    pub cpus: Option<u32>,
+    /// `--memory`, in MiB. `None` leaves it to sbx, which gives half the Mac's memory, from 512 MiB
+    /// to 32 GiB.
+    pub memory_mib: Option<u64>,
 }
 
 /// A folder besides the workspace. The agent sees it at the same path as on the Mac.
@@ -49,13 +54,25 @@ pub struct Folder {
 }
 
 impl Request {
-    /// `sbx create`'s arguments for this sandbox: the name, `--clone` if asked for, the agent, the
-    /// workspace, then each extra folder as `PATH` or `PATH:ro`. Each is passed on its own, never
-    /// through a shell.
+    /// `sbx create`'s arguments for this sandbox: the name, then `--clone`, `--cpus` and `--memory`
+    /// when asked for, the agent, the workspace, and each extra folder as `PATH` or `PATH:ro`. Each
+    /// is passed on its own, never through a shell.
     pub fn args(&self) -> Vec<OsString> {
         let mut args: Vec<OsString> = vec!["--name".into(), self.name.clone().into()];
         if self.clone {
             args.push("--clone".into())
+        }
+        if let Some(cpus) = self.cpus {
+            args.extend(["--cpus".into(), cpus.to_string().into()]);
+        }
+        if let Some(mib) = self.memory_mib {
+            // In whole GiB when it is one, as people would write it: 8g, or 1536m.
+            let memory = if mib.is_multiple_of(1024) {
+                format!("{}g", mib / 1024)
+            } else {
+                format!("{mib}m")
+            };
+            args.extend(["--memory".into(), memory.into()]);
         }
         args.push(self.agent.clone().into());
         args.push(self.workspace.clone().into());

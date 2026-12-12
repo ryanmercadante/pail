@@ -722,6 +722,8 @@ mod tests {
             workspace: folder.into(),
             folders: Vec::new(),
             clone: false,
+            cpus: None,
+            memory_mib: None,
         }
     }
 

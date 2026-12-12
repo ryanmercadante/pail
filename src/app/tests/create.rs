@@ -559,6 +559,8 @@ fn extra_folders_are_added_set_and_removed_before_create_passes_them() {
                 },
             ],
             clone: false,
+            cpus: None,
+            memory_mib: None,
         }]
     );
 }
@@ -621,6 +623,73 @@ fn clone_mode_is_offered_only_for_a_git_repository() {
             workspace: "/Users/dev/code/repo".into(),
             folders: Vec::new(),
             clone: true,
+            cpus: None,
+            memory_mib: None,
         }]
+    );
+}
+
+#[test]
+fn cpus_and_memory_are_checked_against_this_mac_before_create_passes_them() {
+    static MADE: Mutex<Vec<Request>> = Mutex::new(Vec::new());
+    fn create(_: &Path, request: &Request) -> Result<(), String> {
+        MADE.lock().unwrap().push(request.clone());
+        Ok(())
+    }
+    let mut rt = launch_with(
+        (900.0, 900.0),
+        Backend {
+            check: sample_ready,
+            list: list_samples,
+            create,
+            ..offline()
+        },
+    );
+    wait_until(&mut rt, |s| loaded(s) && s.host == SAMPLE_HOST);
+    open_new_sandbox(&mut rt);
+    choose_in(&mut rt, Some("/Users/dev/code/site"));
+    click(&mut rt, "new-more/trigger");
+    assert!(
+        rt.elements().iter().any(|e| e.text.as_deref()
+            == Some(
+                "Leave them empty for sbx's defaults: all 8 CPUs, and 8 GB of this Mac's 16 GB."
+            )),
+        "it says what sbx gives when they're empty"
+    );
+
+    click(&mut rt, "new-cpus-input");
+    rt.paste("12");
+    click(&mut rt, "new-memory-input");
+    rt.paste("0.25");
+    settle(&mut rt);
+    let shown =
+        |rt: &Runtime<State>, t: &str| rt.elements().iter().any(|e| e.text.as_deref() == Some(t));
+    assert!(shown(&rt, "Use 1 to 8."), "more CPUs than the Mac has");
+    assert!(
+        shown(&rt, "Use 0.5 to 16 GB."),
+        "less memory than sbx takes"
+    );
+    click(&mut rt, "new-create");
+    assert!(
+        MADE.lock().unwrap().is_empty(),
+        "Create waits for sizes sbx would take"
+    );
+
+    rt.update(|s, _| {
+        let draft = s.draft_mut().unwrap();
+        draft.cpus = rune::TextEdit::new("4");
+        draft.memory = rune::TextEdit::new("6");
+    });
+    settle(&mut rt);
+    assert_eq!(
+        text_of(&rt, "new-command/value").as_deref(),
+        Some("sbx create --name codex-site --cpus 4 --memory 6g codex /Users/dev/code/site")
+    );
+    click(&mut rt, "new-create");
+    wait_until(&mut rt, |s| !s.draft().is_some_and(|d| d.creating));
+    let made = MADE.lock().unwrap();
+    assert_eq!(
+        (made.len(), made[0].cpus, made[0].memory_mib),
+        (1, Some(4), Some(6144))
     );
 }

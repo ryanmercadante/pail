@@ -1,6 +1,6 @@
 //! The New Sandbox dialog: a name, a folder picked in the native folder picker (which suggests a
-//! name when none was typed), the agent, and a closed More options section with clone mode and
-//! extra folders, with the `sbx create` command Create runs.
+//! name when none was typed), the agent, and a closed More options section with clone mode, extra
+//! folders, CPUs and memory, with the `sbx create` command Create runs.
 
 use std::path::{Path, PathBuf};
 
@@ -10,6 +10,7 @@ use rune_kit::{
     IconButtonVariant, Kit, Loader, SegmentedControl, TextInput, glyphs,
 };
 
+use crate::cli::host::Host;
 use crate::cli::shell::quoted;
 use crate::sandbox::{Folder, Request, Sandbox};
 
@@ -32,6 +33,12 @@ pub struct Draft {
     pub clone: bool,
     /// Extra folders, in the order they were added.
     pub folders: Vec<Folder>,
+    /// CPUs, as typed. Empty leaves it to sbx.
+    pub cpus: TextEdit,
+    /// Memory in GiB (GB, as macOS writes it), as typed. Empty leaves it to sbx.
+    pub memory: TextEdit,
+    /// This Mac's CPUs and memory, the most a sandbox can have.
+    pub host: Host,
     /// `sbx create` is running. The form stays up, unchangeable, until it answers.
     pub creating: bool,
     /// Why the last Create failed, shown until the next one.
@@ -39,6 +46,14 @@ pub struct Draft {
 }
 
 impl Draft {
+    /// An empty form, for a sandbox on `host`.
+    pub fn new(host: Host) -> Draft {
+        Draft {
+            host,
+            ..Draft::default()
+        }
+    }
+
     /// Sets the folder. The name follows it while it's empty or still the last suggestion, so a
     /// name typed first is kept.
     pub fn choose(&mut self, folder: PathBuf) {
@@ -83,7 +98,9 @@ impl Draft {
         let name = self.name.text.trim();
         let ready = !self.creating
             && name_problem(name, taken).is_none()
-            && (0..self.folders.len()).all(|i| self.folder_problem(i).is_none());
+            && (0..self.folders.len()).all(|i| self.folder_problem(i).is_none())
+            && cpus(&self.cpus.text, self.host).is_ok()
+            && memory(&self.memory.text, self.host).is_ok();
         self.preview().filter(|_| ready)
     }
 
@@ -100,6 +117,9 @@ impl Draft {
                 workspace,
                 folders: self.folders.clone(),
                 clone: self.cloning(),
+                // As far as they're valid; Create waits until both are.
+                cpus: cpus(&self.cpus.text, self.host).unwrap_or(None),
+                memory_mib: memory(&self.memory.text, self.host).unwrap_or(None),
             })
     }
 }
@@ -146,6 +166,64 @@ pub fn name_problem(name: &str, taken: &[Sandbox]) -> Option<String> {
     } else {
         None
     }
+}
+
+/// The CPUs typed: `None` when empty, which leaves it to sbx, or why sbx would refuse them. A
+/// sandbox can have from one CPU to all of the Mac's.
+pub fn cpus(typed: &str, host: Host) -> Result<Option<u32>, String> {
+    let typed = typed.trim();
+    if typed.is_empty() {
+        return Ok(None);
+    }
+    let most = if host.cpus == 0 { u32::MAX } else { host.cpus };
+    match typed.parse::<u32>() {
+        Ok(n) if (1..=most).contains(&n) => Ok(Some(n)),
+        _ if host.cpus == 0 => Err("Use a whole number of CPUs.".into()),
+        _ => Err(format!("Use 1 to {most}.")),
+    }
+}
+
+/// The least memory sbx gives a sandbox.
+const MIN_MEMORY_MIB: u64 = 512;
+
+/// The memory typed, in GB, as MiB: `None` when empty, which leaves it to sbx, or why sbx would
+/// refuse it. sbx takes at least 512 MiB and at most the Mac's memory.
+pub fn memory(typed: &str, host: Host) -> Result<Option<u64>, String> {
+    let typed = typed.trim();
+    if typed.is_empty() {
+        return Ok(None);
+    }
+    let most = if host.memory_mib == 0 {
+        u64::MAX
+    } else {
+        host.memory_mib
+    };
+    let mib = typed
+        .parse::<f64>()
+        .ok()
+        .filter(|gb| gb.is_finite() && *gb >= 0.0)
+        .map(|gb| (gb * 1024.0).round() as u64);
+    match mib {
+        Some(mib) if (MIN_MEMORY_MIB..=most).contains(&mib) => Ok(Some(mib)),
+        _ if host.memory_mib == 0 => Err("Use 0.5 GB or more.".into()),
+        _ => Err(format!("Use 0.5 to {}.", gigabytes(most))),
+    }
+}
+
+/// MiB in GB as macOS writes memory, which counts 1024 MiB to the GB: `16 GB`, `1.5 GB`.
+fn gigabytes(mib: u64) -> String {
+    let gb = mib as f64 / 1024.0;
+    if mib.is_multiple_of(1024) {
+        format!("{gb:.0} GB")
+    } else {
+        format!("{gb:.1} GB")
+    }
+}
+
+/// The memory sbx gives a sandbox when it isn't asked for any: half the Mac's, from 512 MiB to
+/// 32 GiB.
+fn default_memory_mib(host: Host) -> u64 {
+    (host.memory_mib / 2).clamp(MIN_MEMORY_MIB, 32 * 1024)
 }
 
 /// The command Create will run, quoted as it would be typed in Terminal. Pail itself passes each
@@ -281,7 +359,8 @@ pub fn dialog<S: 'static>(
                 .pt(8.0)
                 .gap(16.0)
                 .child(clone(draft, k, access))
-                .child(folders(draft, k, access, add_folder)),
+                .child(folders(draft, k, access, add_folder))
+                .child(size(draft, k, access, cancel, create)),
         )
         .build(k)
         .key("new-more");
@@ -507,6 +586,104 @@ fn folders<S: 'static>(
         .key("new-folders")
 }
 
+/// CPUs and memory, side by side. Return creates and Esc cancels, as in the name field.
+fn size<S: 'static>(
+    draft: &Draft,
+    k: &Kit,
+    access: fn(&mut S) -> Option<&mut Draft>,
+    cancel: fn(&mut S),
+    create: fn(&mut S, &mut Tx),
+) -> El {
+    let host = draft.host;
+    let input =
+        |edit: &TextEdit, label: &str, problem: bool, lens: fn(&mut Draft) -> &mut TextEdit| {
+            TextInput::new(edit)
+                .label(label)
+                .width(Some(120.0))
+                .invalid(problem)
+                .read_only(draft.creating)
+                .on_edit(move |s: &mut S| lens(access(s).expect("the dialog shows a draft")))
+                .on_submit(create)
+                .on_key(move |s: &mut S, ev: &KeyEvent, _: &mut Tx| {
+                    let esc = ev.key == Key::Escape && ev.mods == Mods::default();
+                    if esc {
+                        cancel(s)
+                    }
+                    esc
+                })
+        };
+    let cpus_problem = cpus(&draft.cpus.text, host).err();
+    let memory_problem = memory(&draft.memory.text, host).err();
+    let cpus_field = Field::new()
+        .label("CPUs")
+        .error_opt(cpus_problem.clone())
+        .control(
+            input(&draft.cpus, "CPUs", cpus_problem.is_some(), |d| &mut d.cpus)
+                .placeholder(if host.cpus == 0 {
+                    "All".to_owned()
+                } else {
+                    format!("All {}", host.cpus)
+                })
+                .build(k)
+                .key("new-cpus-input"),
+        )
+        .build(k)
+        .key("new-cpus");
+    let unit = text("GB").font(k.ty.ui).color(k.c.text_faint);
+    let memory_field = Field::new()
+        .label("Memory")
+        .error_opt(memory_problem.clone())
+        .control(
+            input(
+                &draft.memory,
+                "Memory in GB",
+                memory_problem.is_some(),
+                |d| &mut d.memory,
+            )
+            .placeholder(if host.memory_mib == 0 {
+                String::new()
+            } else {
+                gigabytes(default_memory_mib(host))
+                    .trim_end_matches(" GB")
+                    .to_owned()
+            })
+            .trailing(unit)
+            .build(k)
+            .key("new-memory-input"),
+        )
+        .build(k)
+        .key("new-memory");
+    let hint = if host.cpus == 0 || host.memory_mib == 0 {
+        "Leave them empty for sbx's defaults.".to_owned()
+    } else {
+        format!(
+            "Leave them empty for sbx's defaults: all {} CPUs, and {} of this Mac's {}.",
+            host.cpus,
+            gigabytes(default_memory_mib(host)),
+            gigabytes(host.memory_mib)
+        )
+    };
+    col()
+        .key("new-size")
+        .w_full()
+        .gap(8.0)
+        .child(
+            row()
+                .w_full()
+                .gap(16.0)
+                // Each as wide as its error, side by side.
+                .child(col().w(180.0).child(cpus_field))
+                .child(col().w(180.0).child(memory_field)),
+        )
+        .child(
+            text(hint)
+                .key("new-size-hint")
+                .font(k.ty.small)
+                .color(k.c.text_faint)
+                .wrap(),
+        )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -519,6 +696,8 @@ mod tests {
             workspace: folder.into(),
             folders: Vec::new(),
             clone: false,
+            cpus: None,
+            memory_mib: None,
         }
     }
 
@@ -624,6 +803,81 @@ mod tests {
             command(&with_folders),
             "sbx create --name codex-site codex /Users/dev/site '/Users/dev/My Docs:ro' /Users/dev/out"
         );
+    }
+
+    #[test]
+    fn cpus_go_from_one_to_all_the_macs() {
+        let host = Host {
+            cpus: 8,
+            memory_mib: 16 * 1024,
+        };
+        assert_eq!(cpus("", host), Ok(None), "empty leaves it to sbx");
+        assert_eq!(cpus(" 4 ", host), Ok(Some(4)));
+        assert_eq!(cpus("8", host), Ok(Some(8)));
+        for bad in ["0", "9", "-1", "2.5", "four"] {
+            assert_eq!(cpus(bad, host), Err("Use 1 to 8.".into()), "{bad:?}");
+        }
+        let unknown = Host::default();
+        assert_eq!(cpus("64", unknown), Ok(Some(64)), "no upper limit unknown");
+        assert!(cpus("0", unknown).is_err());
+    }
+
+    #[test]
+    fn memory_goes_from_half_a_gb_to_all_the_macs() {
+        let host = Host {
+            cpus: 8,
+            memory_mib: 16 * 1024,
+        };
+        assert_eq!(memory("", host), Ok(None), "empty leaves it to sbx");
+        assert_eq!(memory("8", host), Ok(Some(8192)));
+        assert_eq!(memory("0.5", host), Ok(Some(512)));
+        assert_eq!(memory(".5", host), Ok(Some(512)));
+        assert_eq!(memory("1.5", host), Ok(Some(1536)));
+        assert_eq!(memory("16", host), Ok(Some(16384)));
+        for bad in ["0.4", "16.5", "0", "-1", "8g", "lots", "NaN", "inf"] {
+            assert_eq!(
+                memory(bad, host),
+                Err("Use 0.5 to 16 GB.".into()),
+                "{bad:?}"
+            );
+        }
+        assert_eq!(memory("64", Host::default()), Ok(Some(65536)));
+        assert_eq!(
+            default_memory_mib(host),
+            8192,
+            "sbx gives half the Mac's memory"
+        );
+        let small = Host {
+            cpus: 1,
+            memory_mib: 768,
+        };
+        assert_eq!(default_memory_mib(small), 512, "and at least 512 MiB");
+        let big = Host {
+            cpus: 1,
+            memory_mib: 128 * 1024,
+        };
+        assert_eq!(default_memory_mib(big), 32 * 1024, "and at most 32 GiB");
+        assert_eq!(gigabytes(1536), "1.5 GB");
+    }
+
+    #[test]
+    fn sizes_go_to_sbx_as_people_would_write_them() {
+        let sized = |cpus, memory_mib| {
+            command(&Request {
+                cpus,
+                memory_mib,
+                ..request("box", "/code")
+            })
+        };
+        assert_eq!(
+            sized(Some(4), Some(8192)),
+            "sbx create --name box --cpus 4 --memory 8g codex /code"
+        );
+        assert_eq!(
+            sized(None, Some(1536)),
+            "sbx create --name box --memory 1536m codex /code"
+        );
+        assert_eq!(sized(None, None), "sbx create --name box codex /code");
     }
 
     #[test]

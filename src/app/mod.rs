@@ -27,6 +27,7 @@ use rune::{
 use rune_kit::shell::{PaneState, Sidebar, SidebarRow, SplitView};
 use rune_kit::{IconButton, IconButtonVariant, Kit};
 
+use crate::cli::host::{self, Host};
 use crate::cli::{git, rex, sbx, session};
 use crate::sandbox::{self, Request, Sandbox};
 use crate::ui::{
@@ -58,6 +59,8 @@ struct Backend {
     create: fn(&Path, &Request) -> Result<(), String>,
     /// Whether a folder is a Git repository, which clone mode needs.
     is_repo: fn(&Path) -> bool,
+    /// This Mac's CPUs and memory.
+    host: fn() -> Host,
     /// `sbx stop`.
     stop: fn(&Path, &str) -> Result<(), String>,
     /// `sbx rm`.
@@ -83,6 +86,7 @@ const SBX: Backend = Backend {
     list: sbx::list,
     create: sbx::create,
     is_repo: git::is_repo,
+    host: host::find,
     stop: sbx::stop,
     remove: sbx::remove,
     openai: sbx::openai_account,
@@ -156,10 +160,14 @@ struct State {
     menu: Cell<Option<menu::Enabled>>,
     /// The license and notices Help opens.
     documents: Documents,
+    /// This Mac's CPUs and memory, once found: zeros until then.
+    host: Host,
 }
 
 /// The dialog over the window. There's only ever one, so one can't open over another, and each
 /// keeps what it's showing until it closes.
+// There's one, in `State`, so the variants' sizes don't matter.
+#[allow(clippy::large_enum_variant)]
 enum Modal {
     None,
     NewSandbox(Draft),
@@ -329,10 +337,16 @@ fn app_with(backend: Backend) -> rune::App<State> {
                 handle,
                 menu: Cell::new(None),
                 documents: (backend.documents)(),
+                host: Host::default(),
             }
         })
         // The first check starts once the window is up, so launch never waits on it.
-        .on_ready(move |_| ready.update(|s, _| start_check(s)))
+        .on_ready(move |_| {
+            ready.update(|s, _| {
+                start_check(s);
+                find_host(s);
+            })
+        })
         .on_focus(focus_changed);
     // Greyed out until the first frame brings them in line with the state.
     menu::items(menu::Enabled::default())
