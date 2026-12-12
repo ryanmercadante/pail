@@ -55,6 +55,20 @@ pub(super) const SCENES: &[Scene] = &[
         draft.cpus = TextEdit::new("4");
         draft.memory = TextEdit::new("64");
     }),
+    ("new-sandbox-claude", |s| {
+        sample_scene(s, None);
+        s.accounts = Accounts::Known(sbx::Accounts::from([(Service::OpenAi, "oauth".into())]));
+        let draft = new_form(s);
+        draft.choose("/Users/dev/code/My Website".into());
+        draft.pick_agent(crate::agent::Agent::Claude);
+    }),
+    ("settings-anthropic-key", |s| {
+        sample_scene(s, None);
+        s.modal = Modal::Settings;
+        s.settings_page = Page::Accounts;
+        s.accounts = Accounts::Known(sbx::Accounts::from([(Service::OpenAi, "oauth".into())]));
+        s.key_entry = Some((Service::Anthropic, TextEdit::new("sk-ant-not-a-real-key")));
+    }),
     ("new-sandbox-taken", |s| {
         sample_scene(s, None);
         new_form(s).choose("/Users/dev/code/pail".into())
@@ -79,14 +93,14 @@ pub(super) const SCENES: &[Scene] = &[
         });
         s.open_in = OpenIn::Rex;
         s.modal = Modal::Settings;
-        s.openai = Account::Missing;
+        s.accounts = Accounts::Known(sbx::Accounts::new());
     }),
     ("settings-key", |s| {
         sample_scene(s, None);
         s.modal = Modal::Settings;
         s.settings_page = Page::Accounts;
-        s.openai = Account::Missing;
-        s.key_entry = Some(TextEdit::new("sk-proj-not-a-real-key"));
+        s.accounts = Accounts::Known(sbx::Accounts::new());
+        s.key_entry = Some((Service::OpenAi, TextEdit::new("sk-proj-not-a-real-key")));
     }),
     ("settings-appearance", |s| {
         sample_scene(s, None);
@@ -108,13 +122,13 @@ pub(super) const SCENES: &[Scene] = &[
         sample_scene(s, None);
         s.modal = Modal::Settings;
         s.settings_page = Page::Accounts;
-        s.openai = Account::Missing;
+        s.accounts = Accounts::Known(sbx::Accounts::new());
     }),
     ("settings-signed-in", |s| {
         sample_scene(s, None);
         s.modal = Modal::Settings;
         s.settings_page = Page::Accounts;
-        s.openai = Account::Stored("oauth".into());
+        s.accounts = Accounts::Known(sbx::Accounts::from([(Service::OpenAi, "oauth".into())]));
     }),
     ("stopping", |s| {
         sample_scene(s, None);
@@ -146,7 +160,7 @@ pub(super) const SCENES: &[Scene] = &[
     }),
     ("new-sandbox-signed-out", |s| {
         sample_scene(s, None);
-        s.openai = Account::Missing;
+        s.accounts = Accounts::Known(sbx::Accounts::new());
         new_form(s).choose("/Users/dev/code/site".into())
     }),
     ("cli-missing", |s| s.cli = Cli::Missing),

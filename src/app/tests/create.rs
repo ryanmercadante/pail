@@ -16,7 +16,11 @@ fn new_sandbox_opens_an_empty_form_with_the_name_focused() {
         text_of(&rt, "new-folder/value").as_deref(),
         Some("No folder chosen")
     );
-    assert_eq!(text_of(&rt, "new-agent/value").as_deref(), Some("Codex"));
+    assert_eq!(
+        text_of(&rt, "new-agent-picker/segment0/label").as_deref(),
+        Some("Codex")
+    );
+    assert_eq!(rt.state.draft().unwrap().agent, Agent::Codex);
     assert!(
         rt.find("new-command").is_none(),
         "no command until there's a name and a folder"
@@ -460,36 +464,104 @@ fn new_sandbox_waits_for_the_cli() {
 }
 
 #[test]
-fn new_sandbox_warns_only_while_codex_would_start_signed_out() {
+fn new_sandbox_says_only_when_the_agent_picked_has_no_account() {
     let mut rt = runtime((900.0, 600.0));
-    wait_until(&mut rt, |s| s.openai == Account::Missing);
+    wait_until(&mut rt, |s| account(s, Service::OpenAi) == Account::Missing);
     open_new_sandbox(&mut rt);
-    assert!(rt.find("new-signed-out").is_some());
+    assert!(
+        text_of(&rt, "new-signed-out")
+            .is_some_and(|t| t.starts_with("Codex will start signed out"))
+    );
     click(&mut rt, "new-cancel");
 
+    // OpenAI set up, Anthropic not.
     let mut rt = launch_with(
         (900.0, 600.0),
         Backend {
-            openai: |_| Ok(Some("service".into())),
+            accounts: |_| Ok(sbx::Accounts::from([(Service::OpenAi, "service".into())])),
             ..offline()
         },
     );
-    wait_until(&mut rt, |s| loaded(s) && s.openai != Account::Checking);
+    wait_until(&mut rt, |s| loaded(s) && s.accounts != Accounts::Checking);
     open_new_sandbox(&mut rt);
-    assert!(rt.find("new-signed-out").is_none());
+    assert!(rt.find("new-signed-out").is_none(), "Codex has its account");
+    click(&mut rt, "new-agent-picker/segment1");
+    assert!(
+        text_of(&rt, "new-signed-out").is_some_and(|t| t.contains("/login")),
+        "Claude Code can sign in itself, and it says how"
+    );
 
     let mut rt = launch_with(
         (900.0, 600.0),
         Backend {
-            openai: |_| Err("sbx secret ls didn't work".into()),
+            accounts: |_| Err("sbx secret ls didn't work".into()),
             ..offline()
         },
     );
-    wait_until(&mut rt, |s| loaded(s) && s.openai != Account::Checking);
+    wait_until(&mut rt, |s| loaded(s) && s.accounts != Accounts::Checking);
     open_new_sandbox(&mut rt);
     assert!(
         rt.find("new-signed-out").is_none(),
         "not when sbx couldn't say"
+    );
+}
+
+#[test]
+fn picking_claude_code_creates_a_claude_sandbox_named_for_it() {
+    static MADE: Mutex<Vec<Request>> = Mutex::new(Vec::new());
+    fn create(_: &Path, request: &Request) -> Result<(), String> {
+        MADE.lock().unwrap().push(request.clone());
+        Ok(())
+    }
+    fn list(_: &Path) -> Result<Vec<Sandbox>, String> {
+        let made = MADE
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|r| Sandbox {
+                name: r.name.clone(),
+                status: "running".into(),
+                agent: r.agent.clone(),
+                workspaces: vec![r.workspace.display().to_string()],
+                ..Sandbox::default()
+            })
+            .collect::<Vec<_>>();
+        Ok(samples().into_iter().chain(made).collect())
+    }
+    let mut rt = launch_with(
+        (900.0, 600.0),
+        Backend {
+            check: sample_ready,
+            list,
+            create,
+            ..offline()
+        },
+    );
+    wait_until(&mut rt, loaded);
+    open_new_sandbox(&mut rt);
+    assert_eq!(
+        rt.state.draft().unwrap().agent,
+        Agent::Codex,
+        "Codex to begin with"
+    );
+    choose_in(&mut rt, Some("/Users/dev/code/site"));
+    click(&mut rt, "new-agent-picker/segment1");
+    assert_eq!(
+        rt.state.draft().unwrap().name.text,
+        "claude-site",
+        "the suggestion follows the agent"
+    );
+    assert_eq!(
+        text_of(&rt, "new-command/value").as_deref(),
+        Some("sbx create --name claude-site claude /Users/dev/code/site")
+    );
+    click(&mut rt, "new-create");
+    wait_until(&mut rt, |s| !s.draft().is_some());
+    assert_eq!(MADE.lock().unwrap()[0].agent, "claude");
+    assert_eq!(
+        text_of(&rt, "detail-agent/value").as_deref(),
+        Some("Claude Code"),
+        "the card names the agent"
     );
 }
 
@@ -546,7 +618,7 @@ fn extra_folders_are_added_set_and_removed_before_create_passes_them() {
         MADE.lock().unwrap().as_slice(),
         [Request {
             name: "codex-site".into(),
-            agent: AGENT.into(),
+            agent: Agent::Codex.id().into(),
             workspace: "/Users/dev/code/site".into(),
             folders: vec![
                 sandbox::Folder {
@@ -619,7 +691,7 @@ fn clone_mode_is_offered_only_for_a_git_repository() {
         MADE.lock().unwrap().as_slice(),
         [Request {
             name: "codex-repo".into(),
-            agent: AGENT.into(),
+            agent: Agent::Codex.id().into(),
             workspace: "/Users/dev/code/repo".into(),
             folders: Vec::new(),
             clone: true,

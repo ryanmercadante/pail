@@ -1,21 +1,63 @@
 //! The accounts sandboxes' agents sign in with, as sbx stores them on the Mac (`sbx secret`), and
-//! their section in Settings. sbx's proxy adds them to the agent's requests, so a key never enters
-//! a sandbox, and Pail never keeps one: a typed key goes straight to sbx. For now there's OpenAI,
-//! which Codex uses.
+//! their page in Settings. sbx's proxy adds them to the agent's requests, so a key never enters a
+//! sandbox, and Pail never keeps one: a typed key goes straight to sbx. There's OpenAI, which Codex
+//! uses, and Anthropic, which Claude Code uses.
 
 use rune::{El, Key, KeyEvent, Mods, TextEdit, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, Kit, Loader, TextInput};
 
+use crate::agent::Service;
+use crate::cli::sbx;
 use crate::cli::session::Job;
 use crate::ui::settings;
 
-/// The OpenAI account every sandbox uses, as sbx last reported it.
+/// Every service's account, as sbx last reported them. One `sbx secret ls` answers for all.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Accounts {
+    Checking,
+    /// sbx is missing or doesn't work, so there's no asking it.
+    NoCli,
+    /// How each service with an account has it stored.
+    Known(sbx::Accounts),
+    Failed(String),
+}
+
+impl Accounts {
+    pub fn from_answer(answer: Result<sbx::Accounts, String>) -> Accounts {
+        match answer {
+            Ok(known) => Accounts::Known(known),
+            Err(message) => Accounts::Failed(message),
+        }
+    }
+
+    /// `service`'s account.
+    pub fn get(&self, service: Service) -> Account {
+        match self {
+            Accounts::Checking => Account::Checking,
+            Accounts::NoCli => Account::NoCli,
+            Accounts::Known(known) => match known.get(&service) {
+                Some(kind) => Account::Stored(kind.clone()),
+                None => Account::Missing,
+            },
+            Accounts::Failed(message) => Account::Failed(message.clone()),
+        }
+    }
+
+    /// Whether every service Pail shows has an account, so there's nothing to come back to check.
+    pub fn all_stored(&self) -> bool {
+        Service::ALL
+            .iter()
+            .all(|&s| matches!(self.get(s), Account::Stored(_)))
+    }
+}
+
+/// One service's account.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Account {
     Checking,
     /// sbx is missing or doesn't work, so there's no asking it.
     NoCli,
-    /// None stored: Codex starts signed out.
+    /// None stored.
     Missing,
     /// Stored, with sbx's name for its kind (`service` for an API key).
     Stored(String),
@@ -23,28 +65,26 @@ pub enum Account {
 }
 
 impl Account {
-    pub fn from_answer(answer: Result<Option<String>, String>) -> Account {
-        match answer {
-            Ok(Some(kind)) => Account::Stored(kind),
-            Ok(None) => Account::Missing,
-            Err(message) => Account::Failed(message),
-        }
-    }
-
     /// Whether to say how OpenCode uses a ChatGPT sign-in: not with an API key, which it uses as is.
     fn mentions_opencode(&self) -> bool {
         !matches!(self, Account::Stored(kind) if kind == "service")
     }
 
-    fn describe(&self) -> String {
+    fn describe(&self, service: Service) -> String {
         match self {
             Account::Checking => "Checking…".into(),
             Account::NoCli => "Needs sbx, which Pail can't find or run.".into(),
-            Account::Missing => "Not set up. Codex starts signed out.".into(),
+            Account::Missing => match service {
+                Service::OpenAi => "Not set up. Codex starts signed out.".into(),
+                Service::Anthropic => {
+                    "Not set up. Sign in with /login in Claude Code instead.".into()
+                }
+            },
             Account::Stored(kind) if kind == "service" => "API key saved".into(),
-            Account::Stored(kind) if kind.to_ascii_lowercase().contains("oauth") => {
-                "Signed in with ChatGPT".into()
-            }
+            Account::Stored(kind) if kind.to_ascii_lowercase().contains("oauth") => match service {
+                Service::OpenAi => "Signed in with ChatGPT".into(),
+                Service::Anthropic => "Signed in".into(),
+            },
             Account::Stored(kind) => format!("Set up ({kind})"),
             Account::Failed(message) => format!("Couldn't check: {message}"),
         }
@@ -72,72 +112,125 @@ pub fn sign_in_job(sbx: &std::path::Path) -> Job {
     }
 }
 
-/// What the section shows and does.
+/// What the page shows and does.
 pub struct Section<S> {
-    pub account: Account,
-    /// The API key being typed, while it is.
-    pub key: Option<TextEdit>,
-    /// Saving or removing is under way.
-    pub busy: bool,
-    /// Why the last change, or the sign-in, failed.
-    pub error: Option<String>,
+    pub accounts: Accounts,
+    /// The API key being typed, and for which service, while it is.
+    pub key: Option<(Service, TextEdit)>,
+    /// The service whose account is being saved or removed.
+    pub busy: Option<Service>,
+    /// Why the last change, or the sign-in, failed, and for which service.
+    pub error: Option<(Service, String)>,
     /// The app sign-in runs in: Terminal or Rex.
     pub app: &'static str,
     pub sign_in: fn(&mut S, &mut Tx),
-    pub use_key: fn(&mut S, &mut Tx),
+    pub use_key: fn(&mut S, Service, &mut Tx),
     pub key_edit: fn(&mut S) -> &mut TextEdit,
     pub save_key: fn(&mut S, &mut Tx),
     pub cancel_key: fn(&mut S),
-    pub remove: fn(&mut S, &mut Tx),
+    pub remove: fn(&mut S, Service, &mut Tx),
 }
 
-/// The Accounts page of Settings.
+/// The Accounts page of Settings: a section for each service.
 pub fn section<S: 'static>(a: Section<S>, k: &Kit) -> El {
-    let status_ink = if matches!(a.account, Account::Failed(_)) {
+    let mut page = col().w_full().gap(24.0);
+    for service in Service::ALL {
+        page = page.child(service_section(&a, service, k));
+        if service == Service::OpenAi && a.accounts.get(service).mentions_opencode() {
+            page = page.child(
+                col()
+                    .key("account-opencode")
+                    .w_full()
+                    .gap(4.0)
+                    .child(
+                        text("OpenCode")
+                            .font(k.ty.small_medium)
+                            .color(k.c.text_muted),
+                    )
+                    .child(settings::description(k, OPENCODE_NOTE).selectable(true)),
+            );
+        }
+    }
+    page
+}
+
+/// One service's section: how its account is set up, and what can be done about it.
+fn service_section<S: 'static>(a: &Section<S>, service: Service, k: &Kit) -> El {
+    let id = service.id();
+    let account = a.accounts.get(service);
+    let status_ink = if matches!(account, Account::Failed(_)) {
         k.c.danger.fg
     } else {
         k.c.text_base
     };
-    let copy = col().gap(2.0)
-        .child(settings::title(k, a.account.describe()).key("account-status").color(status_ink).selectable(true))
-        .child(settings::description(k, "Every sandbox's agent signs in with this. sbx keeps it on your Mac and adds it to the agent's requests as they leave, so it never enters a sandbox. A change applies straight away, running sandboxes included."));
+    let about = format!(
+        "{} signs in with this in every sandbox. sbx keeps it on your Mac and adds it to the agent's requests as they leave, so it never enters a sandbox. A change applies straight away, running sandboxes included.",
+        service.agent().label()
+    );
+    let copy = col()
+        .gap(2.0)
+        .child(
+            settings::title(k, account.describe(service))
+                .key(format!("account-{id}-status"))
+                .color(status_ink)
+                .selectable(true),
+        )
+        .child(settings::description(k, about));
 
-    let actions = if a.busy {
+    let typing = a.key.as_ref().filter(|(s, _)| *s == service);
+    let (use_key, remove) = (a.use_key, a.remove);
+    let actions = if a.busy == Some(service) {
         row().child(Loader::new().size(14.0).build(k))
-    } else if a.key.is_some() {
+    } else if typing.is_some() {
         row()
     } else {
-        match a.account {
+        match account {
             Account::Stored(_) => row().child(
                 Button::new("Remove")
                     .variant(ButtonVariant::Neutral)
-                    .on_press_tx(a.remove)
+                    .disabled(a.busy.is_some())
+                    .on_press_tx(move |s: &mut S, tx: &mut Tx| remove(s, service, tx))
                     .build(k)
-                    .key("account-remove"),
+                    .key(format!("account-{id}-remove")),
             ),
             Account::Checking | Account::NoCli => row(),
-            Account::Missing | Account::Failed(_) => col()
-                .gap(6.0)
-                .items_end()
-                .child(
-                    Button::new("Sign in with ChatGPT")
-                        .help(format!("Runs sbx secret set openai --oauth in {}", a.app))
-                        .on_press_tx(a.sign_in)
-                        .build(k)
-                        .key("account-sign-in"),
-                )
-                .child(
-                    Button::new("Use API Key…")
-                        .variant(ButtonVariant::Ghost)
-                        .on_press_tx(a.use_key)
-                        .build(k)
-                        .key("account-use-key"),
-                ),
+            Account::Missing | Account::Failed(_) => {
+                let key_button = Button::new("Use API Key…")
+                    .disabled(a.busy.is_some())
+                    .on_press_tx(move |s: &mut S, tx: &mut Tx| use_key(s, service, tx));
+                match service {
+                    // A ChatGPT sign-in comes first; a key is the other way.
+                    Service::OpenAi => col()
+                        .gap(6.0)
+                        .items_end()
+                        .child(
+                            Button::new("Sign in with ChatGPT")
+                                .help(format!("Runs sbx secret set openai --oauth in {}", a.app))
+                                .on_press_tx(a.sign_in)
+                                .build(k)
+                                .key("account-sign-in"),
+                        )
+                        .child(
+                            key_button
+                                .variant(ButtonVariant::Ghost)
+                                .build(k)
+                                .key(format!("account-{id}-use-key")),
+                        ),
+                    // sbx can't sign in to Anthropic on the Mac; Claude Code's /login does it.
+                    Service::Anthropic => {
+                        row().child(key_button.build(k).key(format!("account-{id}-use-key")))
+                    }
+                }
+            }
         }
     };
-    let mut rows = vec![settings::setting("account-row", copy, actions)];
+    let mut rows = vec![settings::setting(
+        &format!("account-{id}-row"),
+        copy,
+        actions,
+    )];
 
-    if let Some(key) = a.key.as_ref() {
+    if let Some((_, key)) = typing {
         let cancel = a.cancel_key;
         let ready = !key.text.trim().is_empty();
         rows.push(
@@ -150,8 +243,8 @@ pub fn section<S: 'static>(a: Section<S>, k: &Kit) -> El {
                 .child(
                     TextInput::new(key)
                         .secure()
-                        .label("OpenAI API key")
-                        .placeholder("sk-…")
+                        .label(format!("{} API key", service.label()))
+                        .placeholder(format!("{}…", service.key_prefix()))
                         .width(None)
                         .on_edit(a.key_edit)
                         .on_submit(a.save_key)
@@ -184,10 +277,10 @@ pub fn section<S: 'static>(a: Section<S>, k: &Kit) -> El {
                 ),
         );
     }
-    if let Some(message) = a.error {
+    if let Some((_, message)) = a.error.as_ref().filter(|(s, _)| *s == service) {
         rows.push(
             row().key("account-error-row").w_full().py(12.0).child(
-                text(message)
+                text(message.clone())
                     .key("account-error")
                     .font(k.ty.small)
                     .color(k.c.danger.fg)
@@ -198,21 +291,7 @@ pub fn section<S: 'static>(a: Section<S>, k: &Kit) -> El {
             ),
         );
     }
-
-    col()
-        .child(settings::section(k, "accounts", "OpenAI", rows))
-        .children(a.account.mentions_opencode().then(|| {
-            col()
-                .key("account-opencode")
-                .w_full()
-                .gap(4.0)
-                .child(
-                    text("OpenCode")
-                        .font(k.ty.small_medium)
-                        .color(k.c.text_muted),
-                )
-                .child(settings::description(k, OPENCODE_NOTE).selectable(true))
-        }))
+    settings::section(k, &format!("accounts-{id}"), service.label(), rows)
 }
 
 /// sbx swaps its ChatGPT sign-in into OpenCode's requests, but OpenCode only sends them to ChatGPT
@@ -224,22 +303,39 @@ mod tests {
     use super::*;
 
     #[test]
-    fn says_how_the_account_is_set_up() {
-        assert_eq!(Account::from_answer(Ok(None)), Account::Missing);
+    fn says_how_each_account_is_set_up() {
+        let known = Accounts::from_answer(Ok(sbx::Accounts::from([
+            (Service::OpenAi, "oauth".into()),
+            (Service::Anthropic, "service".into()),
+        ])));
         assert_eq!(
-            Account::from_answer(Ok(Some("service".into()))).describe(),
-            "API key saved"
-        );
-        assert_eq!(
-            Account::Stored("oauth".into()).describe(),
+            known.get(Service::OpenAi).describe(Service::OpenAi),
             "Signed in with ChatGPT"
         );
         assert_eq!(
-            Account::Stored("something-new".into()).describe(),
+            known.get(Service::Anthropic).describe(Service::Anthropic),
+            "API key saved"
+        );
+        assert!(known.all_stored());
+
+        let none = Accounts::from_answer(Ok(sbx::Accounts::new()));
+        assert!(!none.all_stored());
+        assert_eq!(
+            none.get(Service::OpenAi).describe(Service::OpenAi),
+            "Not set up. Codex starts signed out."
+        );
+        assert_eq!(
+            none.get(Service::Anthropic).describe(Service::Anthropic),
+            "Not set up. Sign in with /login in Claude Code instead."
+        );
+        assert_eq!(
+            Account::Stored("something-new".into()).describe(Service::OpenAi),
             "Set up (something-new)"
         );
         assert_eq!(
-            Account::from_answer(Err("daemon down".into())).describe(),
+            Accounts::from_answer(Err("daemon down".into()))
+                .get(Service::Anthropic)
+                .describe(Service::Anthropic),
             "Couldn't check: daemon down"
         );
         assert!(

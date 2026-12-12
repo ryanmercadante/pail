@@ -1,6 +1,7 @@
 //! The detail card's contents: the selected sandbox's name, status, workspaces and agent, and
 //! the buttons that open its agent in Terminal or Rex and stop it.
 
+use crate::agent::Agent;
 use rune::{El, TextStyle, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, Kit};
 
@@ -157,7 +158,13 @@ pub fn view<S: 'static>(sandbox: Option<&Sandbox>, k: &Kit, open: Open<S>, stop:
                 .map(|message| error(k, "detail-stop-error", message)),
         )
         .child(workspaces)
-        .child(field("detail-agent", "Agent", &s.agent, k.c.text_base))
+        .child(field(
+            "detail-agent",
+            "Agent",
+            // By name for the agents Pail offers, as sbx spells it for the rest.
+            Agent::from_id(&s.agent).map_or(s.agent.as_str(), |a| a.label()),
+            k.c.text_base,
+        ))
 }
 
 /// The workspace folder is gone from where sbx mounted it, and what to do: put it back, or

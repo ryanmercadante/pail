@@ -1,9 +1,9 @@
-//! The OpenAI account every sandbox uses: checking it, saving an API key, removing it, and
+//! The accounts every sandbox's agents use: checking them, saving an API key, removing one, and
 //! ChatGPT sign-in.
 
 use super::*;
 
-/// Asks sbx how the OpenAI account is stored. What's showing stays until the answer. Without a
+/// Asks sbx how each account is stored. What's showing stays until the answer. Without a
 /// working sbx there's no asking, which Settings says.
 pub(super) fn start_account_check(s: &mut State) {
     let path = match &s.cli {
@@ -11,29 +11,29 @@ pub(super) fn start_account_check(s: &mut State) {
         Cli::Checking => return,
         Cli::Missing | Cli::Failed { .. } => {
             s.account_checks.next();
-            s.openai = Account::NoCli;
+            s.accounts = Accounts::NoCli;
             return;
         }
     };
-    let (openai, attempt) = (s.backend.openai, s.account_checks.next());
+    let (accounts, attempt) = (s.backend.accounts, s.account_checks.next());
     let started = in_background(
         s,
         "sbx secret ls",
-        move || (attempt, openai(&path)),
+        move || (attempt, accounts(&path)),
         |s, (attempt, answer), _| {
             if attempt == s.account_checks.current() {
-                s.openai = Account::from_answer(answer)
+                s.accounts = Accounts::from_answer(answer)
             }
         },
     );
     if let Err(message) = started {
-        s.openai = Account::Failed(message);
+        s.accounts = Accounts::Failed(message);
     }
 }
 
-/// Use API Key…: shows the key field, focused.
-pub(super) fn use_key(s: &mut State, tx: &mut Tx) {
-    s.key_entry = Some(TextEdit::default());
+/// Use API Key…: shows the key field for `service`, focused, in place of any other.
+pub(super) fn use_key(s: &mut State, service: Service, tx: &mut Tx) {
+    s.key_entry = Some((service, TextEdit::default()));
     s.account_error = None;
     tx.focus("account-key", false);
 }
@@ -48,48 +48,57 @@ pub(super) fn save_key(s: &mut State, _: &mut Tx) {
     let Cli::Ready { path, .. } = &s.cli else {
         return;
     };
-    let key = zeroize::Zeroizing::new(
-        s.key_entry
-            .as_ref()
-            .map(|k| k.text.trim().to_owned())
-            .unwrap_or_default(),
+    let Some((service, key)) = s.key_entry.as_ref() else {
+        return;
+    };
+    let (service, key) = (
+        *service,
+        zeroize::Zeroizing::new(key.text.trim().to_owned()),
     );
-    if key.is_empty() || s.account_busy {
+    if key.is_empty() || s.account_busy.is_some() {
         return;
     }
     let (save, path) = (s.backend.save_key, path.clone());
     s.key_entry = None;
-    account_change(s, "sbx secret set", move || save(&path, &key));
+    account_change(s, service, "sbx secret set", move || {
+        save(&path, service, &key)
+    });
 }
 
-/// Remove: removes the OpenAI account from sbx.
-pub(super) fn remove_account(s: &mut State, _: &mut Tx) {
+/// Remove: removes `service`'s account from sbx.
+pub(super) fn remove_account(s: &mut State, service: Service, _: &mut Tx) {
     let Cli::Ready { path, .. } = &s.cli else {
         return;
     };
-    if s.account_busy {
+    if s.account_busy.is_some() {
         return;
     }
     let (remove, path) = (s.backend.remove_account, path.clone());
-    account_change(s, "sbx secret rm", move || remove(&path));
+    account_change(s, service, "sbx secret rm", move || remove(&path, service));
 }
 
-/// Runs a change to the account in the background, then checks it again.
+/// Runs a change to `service`'s account in the background, then checks the accounts again.
 pub(super) fn account_change(
     s: &mut State,
+    service: Service,
     name: &str,
     work: impl FnOnce() -> Result<(), String> + Send + 'static,
 ) {
-    s.account_busy = true;
+    s.account_busy = Some(service);
     s.account_error = None;
-    let started = in_background(s, name, work, |s, answer, _| {
-        s.account_busy = false;
-        s.account_error = answer.err();
-        start_account_check(s);
-    });
+    let started = in_background(
+        s,
+        name,
+        move || (service, work()),
+        |s, (service, answer), _| {
+            s.account_busy = None;
+            s.account_error = answer.err().map(|why| (service, why));
+            start_account_check(s);
+        },
+    );
     if let Err(message) = started {
-        s.account_busy = false;
-        s.account_error = Some(message);
+        s.account_busy = None;
+        s.account_error = Some((service, message));
     }
 }
 

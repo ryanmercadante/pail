@@ -1,5 +1,5 @@
 //! The New Sandbox dialog: a name, a folder picked in the native folder picker (which suggests a
-//! name when none was typed), the agent, and a closed More options section with clone mode, extra
+//! name when none was typed), the agent, Codex or Claude Code, and a closed More options section with clone mode, extra
 //! folders, CPUs and memory, with the `sbx create` command Create runs.
 
 use std::path::{Path, PathBuf};
@@ -10,19 +10,19 @@ use rune_kit::{
     IconButtonVariant, Kit, Loader, SegmentedControl, TextInput, glyphs,
 };
 
+use crate::agent::{Agent, Service};
 use crate::cli::host::Host;
 use crate::cli::shell::quoted;
 use crate::sandbox::{Folder, Request, Sandbox};
-
-/// Every new sandbox runs Codex for now.
-pub const AGENT: &str = "codex";
-const AGENT_LABEL: &str = "Codex";
+use crate::ui::accounts::{Account, Accounts};
 
 /// The form's contents. The app keeps one while the form is up.
 #[derive(Default)]
 pub struct Draft {
     pub name: TextEdit,
     pub folder: Option<PathBuf>,
+    /// Codex to begin with.
+    pub agent: Agent,
     /// The name last suggested for a folder, so picking another can tell whether it was edited.
     suggested: String,
     /// More options is open. It starts closed, and closing it keeps what's in it.
@@ -57,12 +57,29 @@ impl Draft {
     /// Sets the folder. The name follows it while it's empty or still the last suggestion, so a
     /// name typed first is kept.
     pub fn choose(&mut self, folder: PathBuf) {
-        let suggested = suggested_name(&folder);
+        self.folder = Some(folder);
+        self.suggest();
+    }
+
+    /// Sets the agent. A suggested name follows it, as it follows the folder.
+    pub fn pick_agent(&mut self, agent: Agent) {
+        self.agent = agent;
+        if self.folder.is_some() {
+            self.suggest();
+        }
+    }
+
+    /// Suggests a name for the agent and folder, in place of the name while it's empty or still
+    /// the last suggestion.
+    fn suggest(&mut self) {
+        let Some(folder) = &self.folder else {
+            return;
+        };
+        let suggested = suggested_name(self.agent, folder);
         if self.name.text.trim().is_empty() || self.name.text == self.suggested {
             self.name = TextEdit::new(suggested.clone());
         }
         self.suggested = suggested;
-        self.folder = Some(folder);
     }
 
     /// Adds an extra folder, read-only to begin with, so the agent can't change it unless asked to.
@@ -115,7 +132,7 @@ impl Draft {
             .filter(|_| !name.is_empty())
             .map(|workspace| Request {
                 name: name.to_owned(),
-                agent: AGENT.to_owned(),
+                agent: self.agent.id().to_owned(),
                 workspace,
                 folders: self.folders.clone(),
                 clone: self.cloning(),
@@ -126,14 +143,14 @@ impl Draft {
     }
 }
 
-/// `codex-<folder>`, as `sbx` names a sandbox by default, with the folder lowercased and each run
+/// `<agent>-<folder>`, as `sbx` names a sandbox by default, with the folder lowercased and each run
 /// of anything but ASCII letters and digits turned into one hyphen, so it's always a valid name.
-pub fn suggested_name(folder: &Path) -> String {
+pub fn suggested_name(agent: Agent, folder: &Path) -> String {
     let base = folder
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let mut name = format!("{AGENT}-");
+    let mut name = format!("{}-", agent.id());
     for c in base.chars() {
         if c.is_ascii_alphanumeric() {
             name.push(c.to_ascii_lowercase());
@@ -254,12 +271,11 @@ pub struct Actions<S> {
 }
 
 /// The form as a modal dialog on `layer`. Cancel, Esc and a click outside close it, except while
-/// `sbx create` runs. `signed_out` says no OpenAI account is set up, so Codex would start signed
-/// out.
+/// `sbx create` runs. `accounts` says whether the agent picked has an account to sign in with.
 pub fn dialog<S: 'static>(
     draft: &Draft,
     taken: &[Sandbox],
-    signed_out: bool,
+    accounts: &Accounts,
     k: &Kit,
     layer: &mut Vec<El>,
     actions: Actions<S>,
@@ -335,12 +351,31 @@ pub fn dialog<S: 'static>(
                 .key("new-name"),
         )
         .build(k);
-    let agent_value = col().w_full().gap(4.0)
-        .child(value(AGENT_LABEL.into(), k.c.text_base))
-        .children(signed_out.then(|| {
-            text("Codex will start signed out. Set up an OpenAI account in Settings ▸ Accounts (⌘,) first.")
-                .key("new-signed-out").font(k.ty.small).color(k.c.warning.fg).wrap()
-        }));
+    let labels = Agent::ALL.map(Agent::label);
+    let picker = SegmentedControl::new(&labels, Agent::ALL.iter().position(|a| *a == draft.agent))
+        .label("Agent")
+        .fit()
+        .on_pick(move |s: &mut S, i: usize, _: &mut Tx| {
+            if let Some(draft) = access(s).filter(|d| !d.creating) {
+                draft.pick_agent(Agent::ALL[i])
+            }
+        })
+        .build(k)
+        .key("new-agent-picker");
+    // Only once sbx has said there's no account, not while it can't say.
+    let signed_out = accounts.get(draft.agent.service()) == Account::Missing;
+    let note = signed_out.then(|| match draft.agent.service() {
+        Service::OpenAi => text("Codex will start signed out. Set up an OpenAI account in Settings ▸ Accounts (⌘,) first.")
+            .color(k.c.warning.fg),
+        // Claude Code can sign in on its own, so this is no warning.
+        Service::Anthropic => text("Claude Code will ask you to sign in with /login, unless you save an Anthropic API key in Settings ▸ Accounts (⌘,).")
+            .color(k.c.text_faint),
+    }.key("new-signed-out").font(k.ty.small).wrap());
+    let agent_value = col()
+        .w_full()
+        .gap(6.0)
+        .child(row().child(picker))
+        .children(note);
     let agent = Field::new()
         .label("Agent")
         .control(agent_value)
@@ -694,7 +729,7 @@ mod tests {
     fn request(name: &str, folder: &str) -> Request {
         Request {
             name: name.into(),
-            agent: AGENT.into(),
+            agent: Agent::Codex.id().into(),
             workspace: folder.into(),
             folders: Vec::new(),
             clone: false,
@@ -706,23 +741,23 @@ mod tests {
     #[test]
     fn suggests_codex_and_the_folder_name_in_sbx_name_form() {
         assert_eq!(
-            suggested_name(Path::new("/Users/dev/code/pail")),
+            suggested_name(Agent::Codex, Path::new("/Users/dev/code/pail")),
             "codex-pail"
         );
         assert_eq!(
-            suggested_name(Path::new("/Users/dev/code/My Website")),
+            suggested_name(Agent::Codex, Path::new("/Users/dev/code/My Website")),
             "codex-my-website"
         );
         assert_eq!(
-            suggested_name(Path::new("/Users/dev/code/a  b__c.d!")),
+            suggested_name(Agent::Codex, Path::new("/Users/dev/code/a  b__c.d!")),
             "codex-a-b-c-d"
         );
         assert_eq!(
-            suggested_name(Path::new("/Users/dev/código")),
+            suggested_name(Agent::Codex, Path::new("/Users/dev/código")),
             "codex-c-digo"
         );
-        assert_eq!(suggested_name(Path::new("/")), "codex");
-        let long = suggested_name(&Path::new("/x").join("a".repeat(80)));
+        assert_eq!(suggested_name(Agent::Codex, Path::new("/")), "codex");
+        let long = suggested_name(Agent::Codex, &Path::new("/x").join("a".repeat(80)));
         assert_eq!(long.len(), 63);
         for folder in [
             "/Users/dev/code/My Website",
@@ -730,11 +765,30 @@ mod tests {
             "/Users/dev/日本",
         ] {
             assert_eq!(
-                name_problem(&suggested_name(Path::new(folder)), &[]),
+                name_problem(&suggested_name(Agent::Codex, Path::new(folder)), &[]),
                 None,
                 "{folder}"
             );
         }
+    }
+
+    #[test]
+    fn the_suggested_name_follows_the_agent_until_a_name_is_typed() {
+        assert_eq!(
+            suggested_name(Agent::Claude, Path::new("/code/My Website")),
+            "claude-my-website"
+        );
+        let mut draft = Draft::default();
+        draft.pick_agent(Agent::Claude);
+        assert_eq!(draft.name.text, "", "nothing to suggest before a folder");
+        draft.choose("/code/site".into());
+        assert_eq!(draft.name.text, "claude-site");
+        draft.pick_agent(Agent::Codex);
+        assert_eq!(draft.name.text, "codex-site");
+        draft.name = TextEdit::new("mine");
+        draft.pick_agent(Agent::Claude);
+        assert_eq!(draft.name.text, "mine", "a typed name is kept");
+        assert_eq!(draft.preview().unwrap().agent, "claude");
     }
 
     #[test]

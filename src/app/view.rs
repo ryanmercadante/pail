@@ -163,7 +163,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 Modal::NewSandbox(draft) => new_sandbox::dialog(
                     draft,
                     rows(s),
-                    s.openai == Account::Missing,
+                    &s.accounts,
                     &k,
                     &mut layer,
                     new_sandbox::Actions {
@@ -244,17 +244,22 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             .open_failed
             .as_ref()
             .filter(|(title, _)| title == accounts::SIGN_IN_TITLE)
-            .map(|(_, why)| why.clone());
+            .map(|(_, why)| (Service::OpenAi, why.clone()));
         let section = accounts::section(
             accounts::Section {
-                account: s.openai.clone(),
+                accounts: s.accounts.clone(),
                 key: s.key_entry.clone(),
                 busy: s.account_busy,
                 error: s.account_error.clone().or(sign_in_failed),
                 app: open_in(s).label(),
                 sign_in,
                 use_key,
-                key_edit: |s: &mut State| s.key_entry.get_or_insert_with(TextEdit::default),
+                key_edit: |s: &mut State| {
+                    &mut s
+                        .key_entry
+                        .get_or_insert_with(|| (Service::OpenAi, TextEdit::default()))
+                        .1
+                },
                 save_key,
                 cancel_key,
                 remove: remove_account,

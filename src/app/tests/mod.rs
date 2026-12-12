@@ -11,7 +11,8 @@ mod recovery;
 mod window;
 
 use super::*;
-use crate::ui::new_sandbox::AGENT;
+use crate::agent::Agent;
+use crate::ui::accounts::Account;
 use rune::{Env, Runtime};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -43,9 +44,9 @@ fn offline() -> Backend {
         host: || SAMPLE_HOST,
         stop: |_, _| Ok(()),
         remove: |_, _| Ok(()),
-        openai: |_| Ok(None),
-        save_key: |_, _| Ok(()),
-        remove_account: |_| Ok(()),
+        accounts: |_| Ok(sbx::Accounts::new()),
+        save_key: |_, _, _| Ok(()),
+        remove_account: |_, _| Ok(()),
         find_rex: || None,
         close_rex_session: |_, _| Ok(()),
         prefs: Prefs::memory,
@@ -167,7 +168,8 @@ fn assert_shows(rt: &Runtime<State>, sb: &Sandbox) {
     assert_eq!(rt.state.selected.as_deref(), Some(sb.name.as_str()));
     assert_eq!(text_of(rt, "detail-name"), Some(sb.name.clone()));
     assert_eq!(text_of(rt, "detail-workspace/value"), Some(workspaces));
-    assert_eq!(text_of(rt, "detail-agent/value"), Some(sb.agent.clone()));
+    let agent = Agent::from_id(&sb.agent).map_or(sb.agent.clone(), |a| a.label().to_owned());
+    assert_eq!(text_of(rt, "detail-agent/value"), Some(agent));
 }
 
 fn drag_divider(rt: &mut Runtime<State>, dx: f32) {
@@ -252,7 +254,7 @@ fn made(name: &str, folder: &Path) -> Sandbox {
     Sandbox {
         name: name.into(),
         status: "running".into(),
-        agent: AGENT.into(),
+        agent: Agent::Codex.id().into(),
         workspaces: vec![folder.display().to_string()],
         ..Sandbox::default()
     }
@@ -351,13 +353,20 @@ fn choose_open_in(rt: &mut Runtime<State>, label: &str) {
     settle(rt);
 }
 
-/// Opens Settings once sbx has said how the account is stored.
+/// Opens Settings once sbx has said how the accounts are stored.
 fn open_settings_checked(rt: &mut Runtime<State>) {
-    wait_until(rt, |s| s.openai != Account::Checking);
+    wait_until(rt, |s| s.accounts != Accounts::Checking);
     click(rt, "settings-button");
     click(rt, "settings-nav-accounts");
     assert_eq!(text_of(rt, "settings-crumb").as_deref(), Some("Accounts"));
-    wait_until(rt, |s| s.openai != Account::Checking && !s.account_busy);
+    wait_until(rt, |s| {
+        s.accounts != Accounts::Checking && s.account_busy.is_none()
+    });
+}
+
+/// `service`'s account, as Pail last heard it.
+fn account(s: &State, service: Service) -> Account {
+    s.accounts.get(service)
 }
 
 /// Presses `label`'s card on Settings' Appearance page.

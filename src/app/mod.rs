@@ -27,13 +27,14 @@ use rune::{
 use rune_kit::shell::{PaneState, Sidebar, SidebarRow, SplitView};
 use rune_kit::{IconButton, IconButtonVariant, Kit};
 
+use crate::agent::Service;
 use crate::cli::host::{self, Host};
 use crate::cli::{git, rex, sbx, session};
 use crate::sandbox::{self, Request, Sandbox};
 use crate::ui::{
     accounts, detail, inventory, new_sandbox, remove, settings, setup, shortcuts, status,
 };
-use accounts::Account;
+use accounts::Accounts;
 use inventory::{Inventory, Trouble};
 use new_sandbox::Draft;
 use rex::Rex;
@@ -65,12 +66,12 @@ struct Backend {
     stop: fn(&Path, &str) -> Result<(), String>,
     /// `sbx rm`.
     remove: fn(&Path, &str) -> Result<(), String>,
-    /// How the OpenAI account every sandbox uses is stored, if it is.
-    openai: fn(&Path) -> Result<Option<String>, String>,
-    /// Saves an OpenAI API key for every sandbox.
-    save_key: fn(&Path, &str) -> Result<(), String>,
-    /// Removes the OpenAI account.
-    remove_account: fn(&Path) -> Result<(), String>,
+    /// How each service's account every sandbox uses is stored.
+    accounts: fn(&Path) -> Result<sbx::Accounts, String>,
+    /// Saves a service's API key for every sandbox.
+    save_key: fn(&Path, Service, &str) -> Result<(), String>,
+    /// Removes a service's account.
+    remove_account: fn(&Path, Service) -> Result<(), String>,
     /// Rex, when it's installed.
     find_rex: fn() -> Option<Rex>,
     /// Closes a stopped sandbox's Rex session, by its ID, once its tabs have closed.
@@ -89,9 +90,9 @@ const SBX: Backend = Backend {
     host: host::find,
     stop: sbx::stop,
     remove: sbx::remove,
-    openai: sbx::openai_account,
-    save_key: sbx::save_openai_key,
-    remove_account: sbx::remove_openai_account,
+    accounts: sbx::accounts,
+    save_key: sbx::save_key,
+    remove_account: sbx::remove_account,
     find_rex: rex::find,
     close_rex_session: rex::close_if_empty,
     prefs: settings::open_prefs,
@@ -145,14 +146,16 @@ struct State {
     settings_page: Page,
     /// Light, dark or as macOS is.
     scheme: Scheme,
-    /// The OpenAI account every sandbox's Codex signs in with, as sbx last reported it.
-    openai: Account,
+    /// The accounts every sandbox's agents sign in with, as sbx last reported them.
+    accounts: Accounts,
     account_checks: Seq,
-    /// The API key being typed in Settings, while it is. Dropped once it's handed to sbx.
-    key_entry: Option<TextEdit>,
-    /// Saving or removing the account is under way.
-    account_busy: bool,
-    account_error: Option<String>,
+    /// The API key being typed in Settings, and for which service, while it is. Dropped once it's
+    /// handed to sbx.
+    key_entry: Option<(Service, TextEdit)>,
+    /// The service whose account is being saved or removed. One change at a time.
+    account_busy: Option<Service>,
+    /// Why the last change to an account failed, and which.
+    account_error: Option<(Service, String)>,
     backend: Backend,
     /// Brings background answers back to the UI thread.
     handle: AppHandle<State>,
@@ -328,10 +331,10 @@ fn app_with(backend: Backend) -> rune::App<State> {
                 modal: Modal::None,
                 settings_page: Page::default(),
                 scheme,
-                openai: Account::Checking,
+                accounts: Accounts::Checking,
                 account_checks: Seq::default(),
                 key_entry: None,
-                account_busy: false,
+                account_busy: None,
                 account_error: None,
                 backend,
                 handle,

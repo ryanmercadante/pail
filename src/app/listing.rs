@@ -176,7 +176,7 @@ pub(super) fn focus_changed(s: &mut State, focused: bool, tx: &mut Tx) {
         refresh(s);
         s.next_poll = tx.clock() + POLL_FRONT;
         // Back from signing in, say.
-        if s.settings_open() || !matches!(s.openai, Account::Stored(_)) {
+        if s.settings_open() || !s.accounts.all_stored() {
             start_account_check(s)
         }
     }
