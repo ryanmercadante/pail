@@ -77,7 +77,7 @@ pub(super) fn unpublish_port(s: &mut State, port: &Port, _: &mut Tx) {
 }
 
 /// Runs `change` for the selected sandbox off the UI thread, then lists its ports again. Only a
-/// running sandbox when `needs_running`, since publishing starts a stopped one.
+/// running sandbox when `needs_running`, and not one stopping, since publishing starts a stopped one.
 fn port_change(
     s: &mut State,
     task: &str,
@@ -92,7 +92,7 @@ fn port_change(
     };
     let path = path.clone();
     let Some(name) = selected(s)
-        .filter(|sb| !needs_running || sb.status == "running")
+        .filter(|sb| !needs_running || (sb.status == "running" && !s.stopping.contains(&sb.name)))
         .map(|sb| sb.name.clone())
     else {
         return;

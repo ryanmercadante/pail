@@ -231,6 +231,33 @@ fn a_port_with_no_mac_port_isnt_unpublished_with_others_of_its_sandbox_port() {
     assert_eq!(text_of(&rt, "detail-ports-none").as_deref(), Some("None"));
 }
 
+/// Publishing starts a stopped sandbox, so it waits out a Stop under way rather than undo it.
+#[test]
+fn no_publishing_while_the_sandbox_stops() {
+    static HOLD: Mutex<()> = Mutex::new(());
+    fn stop(_: &Path, _: &str) -> Result<(), String> {
+        drop(HOLD.lock());
+        Ok(())
+    }
+    let (fake, backend) = fake_backend!(FAKE);
+    let mut rt = with_ports(Backend { stop, ..backend });
+    type_port(&mut rt, "3000");
+
+    let hold = HOLD.lock().unwrap();
+    click(&mut rt, "detail-stop");
+    assert!(rt.state.stopping.contains(LONG_NAME));
+    assert!(rt.find("detail-port-input").is_none());
+    assert_eq!(
+        text_of(&rt, "detail-ports-stopped").as_deref(),
+        Some("Open the sandbox to publish a port.")
+    );
+    rt.update(publish_port);
+    settle(&mut rt);
+    assert!(fake.lock().unwrap().asked.is_empty(), "sbx was never asked");
+    drop(hold);
+    wait_until(&mut rt, |s| s.stopping.is_empty());
+}
+
 #[test]
 fn says_when_whats_typed_isnt_a_port_or_sbx_refuses_it() {
     let (fake, backend) = fake_backend!(FAKE);

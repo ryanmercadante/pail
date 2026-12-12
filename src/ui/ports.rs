@@ -16,6 +16,8 @@ pub struct Ports<'a, S> {
     pub entry: &'a TextEdit,
     /// A publish or unpublish is under way.
     pub busy: bool,
+    /// The sandbox is stopping, so publishing, which starts it, waits until it has.
+    pub stopping: bool,
     /// Why the last one failed.
     pub error: Option<String>,
     pub edit: fn(&mut S) -> &mut TextEdit,
@@ -63,10 +65,10 @@ pub fn section<S: 'static>(sandbox: &Sandbox, p: Ports<S>, k: &Kit) -> El {
                 .map(|(i, port)| port_row(i, port, list, p.busy, p.unpublish, k)),
         ),
     };
-    let running = sandbox.status == "running";
+    let running = sandbox.status == "running" && !p.stopping;
     if running {
         body = body.child(publish_row(&p, k));
-    } else if sandbox.status == "stopped" && !sandbox.workspace_missing {
+    } else if (sandbox.status == "stopped" || p.stopping) && !sandbox.workspace_missing {
         // Publishing would start a stopped sandbox, which then stops again soon after.
         body =
             body.child(faint(k, "Open the sandbox to publish a port.").key("detail-ports-stopped"));

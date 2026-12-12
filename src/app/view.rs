@@ -249,6 +249,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                                         .map(|(_, list)| list),
                                     entry: &s.port_entry,
                                     busy: s.port_busy.is_some(),
+                                    stopping: s.stopping.contains(&sb.name),
                                     error: failed(&s.port_error),
                                     edit: port_entry,
                                     publish: publish_port,
