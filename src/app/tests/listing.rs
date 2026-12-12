@@ -266,12 +266,12 @@ fn a_failed_list_shows_what_sbx_said_and_retry_lists_again() {
 }
 
 #[test]
-fn a_sandbox_with_two_workspaces_lists_both() {
+fn a_sandbox_with_two_workspaces_lists_both_marking_the_read_only_one() {
     let mut rt = runtime((900.0, 600.0));
     click(&mut rt, "claude-api-server");
     assert_eq!(
         text_of(&rt, "detail-workspace/value").as_deref(),
-        Some("/Users/dev/code/api-server\n/Users/dev/code/shared-protos")
+        Some("/Users/dev/code/api-server\n/Users/dev/code/shared-protos (read-only)")
     );
 }
 

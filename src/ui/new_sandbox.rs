@@ -77,7 +77,9 @@ impl Draft {
     pub fn folder_problem(&self, i: usize) -> Option<String> {
         let path = &self.folders[i].path;
         if path.as_os_str().as_encoded_bytes().contains(&b':') {
-            // sbx reads `PATH:TARGET:ro`, so a colon would start a sandbox path or an option.
+            // sbx v0.56.0 splits a path at `:/`, as a path inside the sandbox, and at a trailing
+            // `:ro`: it mounts `/a:/b` as `/a` at `/b`. Other colons get through, but refusing
+            // every colon is a rule people can follow.
             Some("sbx can't take a folder with a colon in its path.".into())
         } else if self.folder.as_ref() == Some(path) {
             Some("This is the sandbox's own folder.".into())

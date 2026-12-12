@@ -61,7 +61,7 @@ pub fn view<S: 'static>(sandbox: Option<&Sandbox>, k: &Kit, open: Open<S>, stop:
     } else {
         k.c.text_base
     };
-    let workspaces = match s.workspaces.as_slice() {
+    let workspaces = match s.folders().as_slice() {
         [] => field("detail-workspace", "Workspace", "None", k.c.text_faint),
         [one] => field("detail-workspace", "Workspace", one, ink),
         many => field("detail-workspace", "Workspaces", &many.join("\n"), ink),

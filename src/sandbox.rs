@@ -17,13 +17,28 @@ pub struct Sandbox {
     pub status: String,
     #[serde(default, deserialize_with = "null_as_empty")]
     pub agent: String,
-    /// The host folders the agent works on. `sbx create` without a path gives a sandbox none.
+    /// The host folders the agent works on, the workspace first. `sbx create` without a path gives
+    /// a sandbox none. A read-only one is listed as `sbx create` took it, ending in `:ro`; see
+    /// [`Sandbox::folders`].
     #[serde(default, deserialize_with = "null_as_empty")]
     pub workspaces: Vec<String>,
     /// sbx can't find the workspace folder on the Mac: it was moved, renamed or deleted. `sbx run`
     /// refuses the sandbox, running or not, until the folder is back.
     #[serde(default, deserialize_with = "null_as_empty")]
     pub workspace_missing: bool,
+}
+
+impl Sandbox {
+    /// The workspaces as people should read them: `/docs (read-only)` for `/docs:ro`.
+    pub fn folders(&self) -> Vec<String> {
+        self.workspaces
+            .iter()
+            .map(|w| match w.strip_suffix(":ro") {
+                Some(path) => format!("{path} (read-only)"),
+                None => w.clone(),
+            })
+            .collect()
+    }
 }
 
 /// A sandbox for `sbx create` to make.
@@ -97,7 +112,7 @@ fn null_as_empty<'de, D: Deserializer<'de>, T: Default + Deserialize<'de>>(
 }
 
 /// One per status Pail styles, with a mix of agents. The first name is long enough to overflow
-/// the sidebar, one sandbox has two workspaces and one has none.
+/// the sidebar, one sandbox has two workspaces, the second read-only, and one has none.
 pub fn samples() -> Vec<Sandbox> {
     let sample = |name: &str, status: &str, agent: &str, workspaces: &[&str]| Sandbox {
         name: name.into(),
@@ -120,7 +135,7 @@ pub fn samples() -> Vec<Sandbox> {
             "claude",
             &[
                 "/Users/dev/code/api-server",
-                "/Users/dev/code/shared-protos",
+                "/Users/dev/code/shared-protos:ro",
             ],
         ),
         sample(

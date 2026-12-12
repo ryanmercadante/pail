@@ -22,7 +22,7 @@ impl Removal {
     pub fn new(sandbox: &Sandbox) -> Removal {
         Removal {
             name: sandbox.name.clone(),
-            workspaces: sandbox.workspaces.clone(),
+            workspaces: sandbox.folders(),
             typed: TextEdit::default(),
             removing: false,
             error: None,

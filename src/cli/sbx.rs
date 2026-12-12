@@ -601,6 +601,21 @@ mod tests {
         assert_eq!(got[0].workspaces, ["/Users/dev/move probe/ws"]);
     }
 
+    /// v0.56.0 lists a read-only extra folder among the workspaces with its `:ro`.
+    #[test]
+    fn reads_a_read_only_folder() {
+        let listed = br#"[{"name":"pail-check-folders","id":"850b7edd-48d5-44f9-ad31-ca87faa300a0","agent":"shell","status":"running","last_used_at":"2026-12-12T02:54:07.685806Z","mounts":["/Users/dev/ws:/Users/dev/ws","/Users/dev/ro docs:/Users/dev/ro docs:ro","/Users/dev/rw:/Users/dev/rw"],"workspaces":["/Users/dev/ws","/Users/dev/ro docs:ro","/Users/dev/rw"],"created_at":"2026-12-12T02:54:01Z"}]"#;
+        let got = parse_list(listed).unwrap();
+        assert_eq!(
+            got[0].folders(),
+            [
+                "/Users/dev/ws",
+                "/Users/dev/ro docs (read-only)",
+                "/Users/dev/rw"
+            ]
+        );
+    }
+
     #[test]
     fn an_empty_list_reads_as_none_however_its_printed() {
         for empty in ["[]", "null", "", "  \n"] {

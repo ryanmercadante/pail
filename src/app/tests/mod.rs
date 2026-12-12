@@ -162,7 +162,7 @@ fn assert_shows(rt: &Runtime<State>, sb: &Sandbox) {
     let workspaces = if sb.workspaces.is_empty() {
         "None".to_owned()
     } else {
-        sb.workspaces.join("\n")
+        sb.folders().join("\n")
     };
     assert_eq!(rt.state.selected.as_deref(), Some(sb.name.as_str()));
     assert_eq!(text_of(rt, "detail-name"), Some(sb.name.clone()));
