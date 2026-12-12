@@ -242,11 +242,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                             ports::section(
                                 sb,
                                 ports::Ports {
-                                    list: s
-                                        .ports
-                                        .as_ref()
-                                        .filter(|(of, _)| *of == sb.name)
-                                        .map(|(_, list)| list),
+                                    list: s.ports.get(&sb.name),
                                     entry: &s.port_entry,
                                     busy: s.port_busy.is_some(),
                                     stopping: s.stopping.contains(&sb.name),

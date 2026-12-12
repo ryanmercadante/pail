@@ -296,10 +296,9 @@ pub(super) fn sample_scene(s: &mut State, selected: Option<&str>) {
     if let Some(name) = selected {
         s.selected = Some(name.into())
     }
-    s.ports = s
-        .selected
-        .clone()
-        .map(|name| (name.clone(), Ok(sandbox::sample_ports(&name))));
+    if let Some(name) = s.selected.clone() {
+        s.ports.set(&name, Ok(sandbox::sample_ports(&name)))
+    }
 }
 
 /// `name`'s workspace folder moved away.

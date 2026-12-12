@@ -6,6 +6,7 @@ mod about;
 mod account;
 mod actions;
 mod create;
+mod latest;
 mod listing;
 mod menu;
 mod port;
@@ -47,6 +48,7 @@ use about::*;
 use account::*;
 use actions::*;
 use create::*;
+use latest::Latest;
 use listing::*;
 use port::*;
 use preferences::*;
@@ -149,14 +151,7 @@ struct State {
     stop_failed: Option<(String, String)>,
     /// The published ports of a sandbox, the selected one unless it's just changed, as
     /// `sbx port ls` last said.
-    ports: Option<(String, Result<Vec<Port>, String>)>,
-    port_listings: Seq,
-    /// The sandbox the Ports section is for, with what's typed and any error: the selected one,
-    /// as of the last listing started.
-    ports_of: Option<String>,
-    /// A port listing for [`State::ports_of`] is out. A refresh waits for it rather than replace
-    /// it, so a slow `sbx port ls` still answers.
-    port_listing_out: bool,
+    ports: Latest<Vec<Port>>,
     /// The port being typed for the selected sandbox.
     port_entry: TextEdit,
     /// The sandbox a port is being published or unpublished for. One change at a time.
@@ -366,10 +361,7 @@ fn app_with(backend: Backend) -> rune::App<State> {
                 open_failed: None,
                 stopping: BTreeSet::new(),
                 stop_failed: None,
-                ports: None,
-                port_listings: Seq::default(),
-                ports_of: None,
-                port_listing_out: false,
+                ports: Latest::default(),
                 port_entry: TextEdit::default(),
                 port_busy: None,
                 port_error: None,

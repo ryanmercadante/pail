@@ -23,42 +23,21 @@ fn list_ports(s: &mut State, again: bool) {
     };
     let path = path.clone();
     let Some(name) = s.selected.clone() else {
-        s.ports = None;
-        s.ports_of = None;
+        s.ports.clear();
         return;
     };
-    if s.ports_of.as_ref() != Some(&name) {
-        s.ports_of = Some(name.clone());
-        s.ports = None;
-        s.port_listing_out = false;
+    let Some((attempt, changed)) = s.ports.start(&name, again) else {
+        return;
+    };
+    if changed {
         s.port_entry = TextEdit::default();
         s.port_error = None;
-    } else if s.port_listing_out && !again {
-        return;
     }
-    s.port_listing_out = true;
-    let (ports, attempt) = (s.backend.ports, s.port_listings.next());
-    let work = {
-        let name = name.clone();
-        move || {
-            let listed = ports(&path, &name);
-            (attempt, name, listed)
-        }
-    };
-    if let Err(message) = in_background(s, "sbx port ls", work, ports_listed) {
-        s.port_listing_out = false;
-        s.ports = Some((name, Err(message)));
-    }
-}
-
-/// What `sbx port ls` said, and for which sandbox and listing.
-pub(super) type PortsListed = (Attempt, String, Result<Vec<Port>, String>);
-
-/// Applies the latest port listing; an older one a newer has replaced is dropped.
-pub(super) fn ports_listed(s: &mut State, (attempt, name, listed): PortsListed, _: &mut Tx) {
-    if attempt == s.port_listings.current() {
-        s.port_listing_out = false;
-        s.ports = Some((name, listed));
+    let ports = s.backend.ports;
+    let work = move || (attempt, ports(&path, &name));
+    let listed = |s: &mut State, (attempt, listed), _: &mut Tx| s.ports.answered(attempt, listed);
+    if let Err(message) = in_background(s, "sbx port ls", work, listed) {
+        s.ports.answered(attempt, Err(message));
     }
 }
 
@@ -82,8 +61,8 @@ pub(super) fn publish_port(s: &mut State, _: &mut Tx) {
 /// A port's Unpublish: removes that one binding, and not when sbx would remove others with it. A
 /// stopped sandbox stays stopped for it.
 pub(super) fn unpublish_port(s: &mut State, port: &Port, _: &mut Tx) {
-    let alone = match &s.ports {
-        Some((name, Ok(all))) if s.selected.as_ref() == Some(name) => port.unpublishes_alone(all),
+    let alone = match s.selected.as_deref().and_then(|name| s.ports.get(name)) {
+        Some(Ok(all)) => port.unpublishes_alone(all),
         _ => false,
     };
     if !alone {
