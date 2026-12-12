@@ -919,10 +919,14 @@ fn env_files_show_their_names_never_their_values_and_go_to_sbx_by_path() {
         ))
     );
 
-    // Read again at Create, as sbx is about to: a file broken since is caught.
+    // Read again at Create, as sbx is about to: a file broken since is caught, and shown, with
+    // More options closed.
+    click(&mut rt, "new-more/trigger");
+    assert!(rt.find("new-env-files").is_none());
     std::fs::write(&env, "=sk-secret-3\n").unwrap();
     click(&mut rt, "new-create");
     assert!(MADE.lock().unwrap().is_empty());
+    assert!(rt.state.draft().unwrap().more, "More options opens for it");
     assert_eq!(
         text_of(&rt, "new-env-0/new-env-problem").as_deref(),
         Some("Line 1 has no name before its =.")

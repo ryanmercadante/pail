@@ -29,8 +29,9 @@ pub(super) fn find_host(s: &mut State) {
 
 /// Create: runs `sbx create` for the form, then lists the sandboxes so the new one can be
 /// selected. Does nothing while the form is incomplete or already creating, so a double-click
-/// creates once.
-pub(super) fn create(s: &mut State, _: &mut Tx) {
+/// creates once. An env file sbx would refuse stops it too, and is shown, More options opening
+/// for it if it's closed.
+pub(super) fn create(s: &mut State, tx: &mut Tx) {
     if !matches!(s.cli, Cli::Ready { .. }) {
         return;
     }
@@ -39,6 +40,8 @@ pub(super) fn create(s: &mut State, _: &mut Tx) {
     if let Some(draft) = s.draft_mut().filter(|d| !d.creating) {
         draft.recheck_env_files(check);
         if !draft.env_files_ok() {
+            draft.more = true;
+            tx.scroll_into_view("new-env-files");
             return;
         }
     }
