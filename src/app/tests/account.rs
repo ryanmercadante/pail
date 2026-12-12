@@ -1,6 +1,7 @@
 //! The OpenAI and Anthropic accounts in Settings ▸ Accounts.
 
 use super::*;
+use std::sync::atomic::AtomicBool;
 
 #[test]
 fn without_sbx_settings_says_the_accounts_need_it() {
@@ -235,4 +236,56 @@ fn coming_back_from_signing_in_checks_the_account_again() {
         text_of(&rt, "account-openai-status").as_deref(),
         Some("Signed in with ChatGPT")
     );
+}
+
+/// sbx saves a key over whatever account is there, so a check that failed offers no key, only
+/// checking again: a sign-in Pail couldn't see stays.
+#[test]
+fn a_failed_check_offers_checking_again_not_a_key() {
+    static DOWN: AtomicBool = AtomicBool::new(true);
+    static SAVED: AtomicUsize = AtomicUsize::new(0);
+    fn accounts(_: &Path) -> Result<sbx::Accounts, String> {
+        if DOWN.load(Ordering::SeqCst) {
+            return Err("daemon down".into());
+        }
+        Ok([(Service::Anthropic, "oauth".to_owned())]
+            .into_iter()
+            .collect())
+    }
+    fn save(_: &Path, _: Service, _: &str) -> Result<(), String> {
+        SAVED.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+    let mut rt = launch_with(
+        (900.0, 600.0),
+        Backend {
+            accounts,
+            save_key: save,
+            ..offline()
+        },
+    );
+    wait_until(&mut rt, loaded);
+    open_settings_checked(&mut rt);
+    assert_eq!(
+        text_of(&rt, "account-anthropic-status").as_deref(),
+        Some("Couldn't check: daemon down")
+    );
+    for id in ["openai", "anthropic"] {
+        assert!(rt.find(&format!("account-{id}-use-key")).is_none());
+    }
+    assert!(rt.find("account-sign-in").is_none());
+    rt.update(|s, tx| use_key(s, Service::Anthropic, tx));
+    settle(&mut rt);
+    assert!(rt.state.key_entry.is_none(), "no field to type a key in");
+
+    DOWN.store(false, Ordering::SeqCst);
+    click(&mut rt, "account-anthropic-check-again");
+    wait_until(&mut rt, |s| {
+        account(s, Service::Anthropic) == Account::Stored("oauth".into())
+    });
+    assert_eq!(
+        text_of(&rt, "account-anthropic-status").as_deref(),
+        Some("Signed in with Claude")
+    );
+    assert_eq!(SAVED.load(Ordering::SeqCst), 0);
 }

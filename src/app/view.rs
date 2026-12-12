@@ -288,6 +288,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 save_key,
                 cancel_key,
                 remove: remove_account,
+                check_again: |s: &mut State, _: &mut Tx| start_account_check(s),
             },
             &k,
         );

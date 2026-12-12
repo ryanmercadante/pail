@@ -102,6 +102,12 @@ pub(super) const SCENES: &[Scene] = &[
         s.accounts = Accounts::Known(sbx::Accounts::new());
         s.key_entry = Some((Service::OpenAi, TextEdit::new("sk-proj-not-a-real-key")));
     }),
+    ("settings-accounts-failed", |s| {
+        sample_scene(s, None);
+        s.modal = Modal::Settings;
+        s.settings_page = Page::Accounts;
+        s.accounts = Accounts::Failed("sbx secret ls didn't finish within 15 seconds.".into());
+    }),
     ("settings-appearance", |s| {
         sample_scene(s, None);
         s.modal = Modal::Settings;

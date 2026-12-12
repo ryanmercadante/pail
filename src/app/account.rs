@@ -2,6 +2,7 @@
 //! ChatGPT sign-in.
 
 use super::*;
+use crate::ui::accounts::Account;
 
 /// Asks sbx how each account is stored. What's showing stays until the answer. Without a
 /// working sbx there's no asking, which Settings says.
@@ -31,8 +32,12 @@ pub(super) fn start_account_check(s: &mut State) {
     }
 }
 
-/// Use API Key…: shows the key field for `service`, focused, in place of any other.
+/// Use API Key…: shows the key field for `service`, focused, in place of any other. Only for an
+/// account sbx said is missing, since `sbx secret set --force` replaces one that's there.
 pub(super) fn use_key(s: &mut State, service: Service, tx: &mut Tx) {
+    if s.accounts.get(service) != Account::Missing {
+        return;
+    }
     s.key_entry = Some((service, TextEdit::default()));
     s.account_error = None;
     tx.focus("account-key", false);

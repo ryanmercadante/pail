@@ -130,6 +130,8 @@ pub struct Section<S> {
     pub save_key: fn(&mut S, &mut Tx),
     pub cancel_key: fn(&mut S),
     pub remove: fn(&mut S, Service, &mut Tx),
+    /// Asks sbx again, after a check that failed.
+    pub check_again: fn(&mut S, &mut Tx),
 }
 
 /// The Accounts page of Settings: one card with a row for each service, then what sbx does with
@@ -206,7 +208,16 @@ fn service_rows<S: 'static>(a: &Section<S>, service: Service, k: &Kit) -> Vec<El
                     .key(format!("account-{id}-remove")),
             ),
             Account::Checking | Account::NoCli => row(),
-            Account::Missing | Account::Failed(_) => {
+            // sbx saves a key over whatever's there, so not before Pail knows nothing is.
+            Account::Failed(_) => row().child(
+                Button::new("Check Again")
+                    .variant(ButtonVariant::Neutral)
+                    .disabled(a.busy.is_some())
+                    .on_press_tx(a.check_again)
+                    .build(k)
+                    .key(format!("account-{id}-check-again")),
+            ),
+            Account::Missing => {
                 let key_button = Button::new("Use API Key…")
                     .disabled(a.busy.is_some())
                     .on_press_tx(move |s: &mut S, tx: &mut Tx| use_key(s, service, tx));
