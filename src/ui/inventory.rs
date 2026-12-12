@@ -61,6 +61,7 @@ pub const DIAGNOSE_TITLE: &str = "Diagnose Docker Sandboxes";
 pub fn sign_in_job(sbx: &Path) -> Job {
     Job {
         title: SIGN_IN_TITLE.into(),
+        window: None,
         purpose: "sign in to Docker for Docker Sandboxes".into(),
         cwd: None,
         argv: vec![sbx.to_string_lossy().into_owned(), "login".into()],
@@ -72,6 +73,7 @@ pub fn sign_in_job(sbx: &Path) -> Job {
 pub fn diagnose_job(sbx: &Path) -> Job {
     Job {
         title: DIAGNOSE_TITLE.into(),
+        window: None,
         purpose: "diagnose the Docker Sandboxes install".into(),
         cwd: None,
         argv: vec![sbx.to_string_lossy().into_owned(), "diagnose".into()],

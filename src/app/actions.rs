@@ -20,6 +20,23 @@ pub(super) fn open_session(s: &mut State, tx: &mut Tx) {
     };
     let Some(sandbox) = selected(s) else { return };
     let job = session::Job::agent(path, sandbox);
+    s.opening_shell = false;
+    launch(s, job, tx);
+}
+
+/// Open Shell: a bash shell in the selected sandbox, beside its agent, in Terminal or Rex, when
+/// the menu bar's Open Shell is enabled. In Rex it's a tab of the sandbox's session, so Stop
+/// closes it with the agent's.
+pub(super) fn open_shell(s: &mut State, tx: &mut Tx) {
+    if !menu::enabled(s).shell {
+        return;
+    }
+    let Cli::Ready { path, .. } = &s.cli else {
+        return;
+    };
+    let Some(sandbox) = selected(s) else { return };
+    let job = session::Job::shell(path, sandbox);
+    s.opening_shell = true;
     launch(s, job, tx);
 }
 

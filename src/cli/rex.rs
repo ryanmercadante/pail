@@ -88,7 +88,7 @@ fn open_with(rex: &Path, job: &Job, timeout: Duration) -> Result<String, String>
                 cwd.as_ref(),
             ];
             args.extend(keep);
-            args.push(name.as_ref());
+            args.push(job.window().as_ref());
             args.extend(command);
             call(rex, &args, timeout)?;
             session.session_id
@@ -99,7 +99,7 @@ fn open_with(rex: &Path, job: &Job, timeout: Duration) -> Result<String, String>
                 "--cwd".as_ref(),
                 cwd.as_ref(),
                 "--window".as_ref(),
-                name.as_ref(),
+                job.window().as_ref(),
                 "--json".as_ref(),
             ];
             args.extend(keep);
@@ -386,10 +386,49 @@ esac
     }
 
     #[test]
+    fn a_shell_is_a_tab_of_its_own_in_the_sandboxs_session() {
+        let fake = Fake::new(
+            "shell",
+            r#"{"sessions":[{"session_id":"session:mine","label":"codex-pail"}]}"#,
+            false,
+        );
+        let work = fake.dir.clone();
+        let job = Job::shell(Path::new("/opt/sbx"), &sandbox("codex-pail", &work));
+        assert_eq!(
+            open_with(&fake.cli(), &job, TIMEOUT),
+            Ok("session:mine".into())
+        );
+        assert_eq!(
+            fake.calls()[1],
+            format!(
+                "window|new|--session|session:mine|--cwd|{}|codex-pail shell|--|/opt/sbx|exec|-it|--|codex-pail|bash|-l|",
+                work.display()
+            )
+        );
+
+        // Before the agent's been opened, the session is still the sandbox's.
+        let fake = Fake::new("shell-first", NO_SESSIONS, false);
+        let work = fake.dir.clone();
+        let job = Job::shell(Path::new("/opt/sbx"), &sandbox("codex-pail", &work));
+        assert_eq!(
+            open_with(&fake.cli(), &job, TIMEOUT),
+            Ok("session:new".into())
+        );
+        assert_eq!(
+            fake.calls()[1],
+            format!(
+                "new|--cwd|{}|--window|codex-pail shell|--json|codex-pail|--|/opt/sbx|exec|-it|--|codex-pail|bash|-l|",
+                work.display()
+            )
+        );
+    }
+
+    #[test]
     fn a_job_kept_open_keeps_its_tab() {
         let fake = Fake::new("keep", NO_SESSIONS, false);
         let job = Job {
             title: "Sign in to OpenAI".into(),
+            window: None,
             purpose: "sign in".into(),
             cwd: None,
             argv: vec![

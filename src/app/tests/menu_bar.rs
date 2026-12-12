@@ -10,12 +10,14 @@ fn shown(rt: &mut Runtime<State>) -> Enabled {
     menu::enabled(&rt.state)
 }
 
-/// Enabled with only the sandbox items given on, besides New Sandbox, Settings and Refresh.
+/// Enabled with only the sandbox items given on, besides New Sandbox, Settings and Refresh. Open
+/// Shell goes with Open, for an agent's sandbox.
 fn listed(open: bool, stop: bool, remove: bool) -> Enabled {
     Enabled {
         new_sandbox: true,
         settings: true,
         open,
+        shell: open,
         stop,
         remove,
         refresh: true,
@@ -31,6 +33,7 @@ const ALL_OFF: Enabled = Enabled {
     new_sandbox: false,
     settings: false,
     open: false,
+    shell: false,
     stop: false,
     remove: false,
     refresh: false,
@@ -69,6 +72,16 @@ fn the_menu_bar_greys_out_what_cant_act_now() {
 
     click(&mut rt, "claude-api-server");
     assert_eq!(shown(&mut rt), listed(true, false, false), "creating");
+
+    click(&mut rt, "shell-scratch");
+    assert_eq!(
+        shown(&mut rt),
+        Enabled {
+            shell: false,
+            ..listed(true, false, false)
+        },
+        "a shell sandbox, whose Open is a shell already"
+    );
 
     type Opener = (&'static str, fn(&mut State, &mut Tx));
     let dialogs: [Opener; 2] = [("New Sandbox", new_sandbox), ("Settings", open_settings)];
@@ -110,6 +123,12 @@ fn open_stays_greyed_out_through_its_cooldown() {
     );
     wait_until(&mut rt, |s| s.opening_until.is_none());
     assert!(shown(&mut rt).open, "and comes back after it");
+
+    rt.update(open_shell);
+    rt.frame(1.0 / 60.0);
+    let on = menu::enabled(&rt.state);
+    assert!(!on.open && !on.shell, "a shell has the same cooldown");
+    wait_until(&mut rt, |s| s.opening_until.is_none());
     let _ = std::fs::remove_dir_all(&dir);
 }
 

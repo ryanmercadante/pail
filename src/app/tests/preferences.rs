@@ -22,11 +22,16 @@ fn settings_lists_the_shortcuts_the_menus_use() {
         caps(&rt, "shortcuts-sandboxes-1"),
         menu(shortcuts::OPEN_SESSION)
     );
-    assert_eq!(caps(&rt, "shortcuts-sandboxes-2"), menu(shortcuts::REFRESH));
+    assert_eq!(
+        caps(&rt, "shortcuts-sandboxes-2"),
+        menu(shortcuts::OPEN_SHELL)
+    );
+    assert_eq!(caps(&rt, "shortcuts-sandboxes-2"), ["⇧", "⌘", "O"]);
+    assert_eq!(caps(&rt, "shortcuts-sandboxes-3"), menu(shortcuts::REFRESH));
     assert_eq!(caps(&rt, "shortcuts-app-0"), menu(shortcuts::SETTINGS));
     assert_eq!(caps(&rt, "shortcuts-sandboxes-0"), ["⌘", "N"]);
     assert_eq!(
-        text_of(&rt, "shortcuts-sandboxes-3/action").as_deref(),
+        text_of(&rt, "shortcuts-sandboxes-4/action").as_deref(),
         Some("Select the previous or next sandbox")
     );
     assert!(rt.find("shortcuts-menu-note").is_some());

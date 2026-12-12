@@ -131,6 +131,8 @@ struct State {
     refresh_failed: Option<String>,
     /// Open in Terminal was just pressed: disabled until this time on the window's clock.
     opening_until: Option<f64>,
+    /// What was opened last was a shell, so Open Shell says Opening… rather than Open.
+    opening_shell: bool,
     /// The sandbox the last Open in Terminal failed for, and why.
     open_failed: Option<(String, String)>,
     /// Sandboxes `sbx stop` is stopping.
@@ -340,6 +342,7 @@ fn app_with(backend: Backend) -> rune::App<State> {
                 next_poll: 0.0,
                 refresh_failed: None,
                 opening_until: None,
+                opening_shell: false,
                 open_failed: None,
                 stopping: BTreeSet::new(),
                 stop_failed: None,

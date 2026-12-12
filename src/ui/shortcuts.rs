@@ -8,6 +8,7 @@ use crate::ui::settings;
 
 pub const NEW_SANDBOX: &str = "cmd+n";
 pub const OPEN_SESSION: &str = "cmd+o";
+pub const OPEN_SHELL: &str = "shift+cmd+o";
 pub const REFRESH: &str = "cmd+r";
 pub const SETTINGS: &str = "cmd+,";
 /// The app menu's Quit, which Rune adds.
@@ -39,6 +40,10 @@ const GROUPS: &[Group] = &[
             (
                 "Open the selected sandbox's session",
                 Keys::Menu(OPEN_SESSION),
+            ),
+            (
+                "Open a shell in the selected sandbox",
+                Keys::Menu(OPEN_SHELL),
             ),
             ("Refresh the list", Keys::Menu(REFRESH)),
             (

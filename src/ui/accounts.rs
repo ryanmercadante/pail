@@ -99,6 +99,7 @@ pub const SIGN_IN_TITLE: &str = "Sign in to OpenAI";
 pub fn sign_in_job(sbx: &std::path::Path) -> Job {
     Job {
         title: SIGN_IN_TITLE.into(),
+        window: None,
         purpose: "sign in to OpenAI with ChatGPT for every sandbox".into(),
         cwd: None,
         argv: vec![

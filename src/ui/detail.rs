@@ -1,5 +1,5 @@
 //! The detail card's contents: the selected sandbox's name, status, workspaces, agent and ports,
-//! and the buttons that open its agent in Terminal or Rex and stop it.
+//! and the buttons that open its agent, or a shell beside it, in Terminal or Rex, and stop it.
 
 use crate::agent::Agent;
 use rune::{El, TextStyle, Tx, col, row, text};
@@ -14,8 +14,12 @@ pub struct Open<S> {
     /// The app it opens in: Terminal or Rex.
     pub app: &'static str,
     pub opening: bool,
+    /// What's opening is a shell, not the agent.
+    pub opening_shell: bool,
     pub error: Option<String>,
     pub press: fn(&mut S, &mut Tx),
+    /// Open Shell.
+    pub shell: fn(&mut S, &mut Tx),
 }
 
 /// Stop for the card's sandbox: whether it's stopping, why it last failed, and what it does.
@@ -26,6 +30,9 @@ pub struct Stop<S> {
     /// Remove…, for a stopped sandbox: asks to confirm.
     pub remove: fn(&mut S, &mut Tx),
 }
+
+/// The narrowest the name gets beside the buttons before they go under it.
+const TITLE_MIN: f32 = 220.0;
 
 /// `ports` is the sandbox's Ports section, from [`crate::ui::ports`].
 pub fn view<S: 'static>(
@@ -74,9 +81,29 @@ pub fn view<S: 'static>(
         [one] => field("detail-workspace", "Workspace", one, ink),
         many => field("detail-workspace", "Workspaces", &many.join("\n"), ink),
     };
-    let button = if open.opening {
+    // A shell sandbox's Open is already a shell.
+    let shell_button = (s.agent != Agent::Shell.id()).then(|| {
+        let button = if open.opening && open.opening_shell {
+            Button::new("Opening…").variant(ButtonVariant::Loading)
+        } else if open.opening || stop.stopping {
+            Button::new("Open Shell").disabled(true)
+        } else if s.workspace_missing {
+            Button::new("Open Shell")
+                .disabled(true)
+                .help("sbx won't start it until its workspace folder is back")
+        } else {
+            Button::new("Open Shell")
+                .help(format!(
+                    "Runs a bash shell in it with sbx exec, in {}, beside the agent (⇧⌘O)",
+                    open.app
+                ))
+                .on_press_tx(open.shell)
+        };
+        button.build(k).key("detail-shell")
+    });
+    let button = if open.opening && !open.opening_shell {
         Button::new("Opening…").variant(ButtonVariant::Loading)
-    } else if stop.stopping {
+    } else if open.opening || stop.stopping {
         Button::new(format!("Open in {}", open.app)).disabled(true)
     } else if s.workspace_missing {
         Button::new(format!("Open in {}", open.app))
@@ -129,12 +156,15 @@ pub fn view<S: 'static>(
         .padding(24.0)
         .gap(16.0)
         .child(
+            // The buttons go under the name when the card's too narrow for both side by side.
             row()
                 .w_full()
                 .gap(16.0)
+                .flex_wrap()
                 .child(
                     col()
                         .gap(6.0)
+                        .w(TITLE_MIN)
                         .grow(1.0)
                         .child(
                             text(s.name.clone())
@@ -152,6 +182,7 @@ pub fn view<S: 'static>(
                     row()
                         .gap(8.0)
                         .children(stop_button)
+                        .children(shell_button)
                         .child(button.build(k).key("detail-open")),
                 ),
         )

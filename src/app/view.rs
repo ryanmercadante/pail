@@ -226,8 +226,10 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                         detail::Open {
                             app: open_in(s).label(),
                             opening: s.opening_until.is_some(),
+                            opening_shell: s.opening_shell,
                             error: failed(&s.open_failed),
                             press: open_session,
+                            shell: open_shell,
                         },
                         detail::Stop {
                             stopping: sandbox.is_some_and(|sb| s.stopping.contains(&sb.name)),

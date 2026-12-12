@@ -36,6 +36,42 @@ fn open_in_terminal_runs_sbx_for_the_selected_sandbox() {
 }
 
 #[test]
+fn open_shell_runs_bash_in_the_selected_sandbox_beside_its_agent() {
+    let mut rt = runtime((900.0, 600.0));
+    let dir = scripts_dir(&mut rt, "shell");
+    assert_eq!(
+        text_of(&rt, "detail-shell/label").as_deref(),
+        Some("Open Shell")
+    );
+
+    click(&mut rt, "detail-shell");
+    assert_eq!(
+        text_of(&rt, "detail-shell/label").as_deref(),
+        Some("Opening…"),
+        "the button pressed says so"
+    );
+    assert_eq!(
+        text_of(&rt, "detail-open/label").as_deref(),
+        Some("Open in Terminal")
+    );
+    let script = dir.join(format!("{LONG_NAME}_shell.command"));
+    assert_eq!(opened_paths(&mut rt), std::slice::from_ref(&script));
+    assert!(
+        std::fs::read_to_string(&script)
+            .unwrap()
+            .ends_with(&format!(
+                "exec /opt/homebrew/bin/sbx exec -it -- {LONG_NAME} bash -l\n"
+            ))
+    );
+
+    // A shell sandbox's Open is a shell already.
+    click(&mut rt, "shell-scratch");
+    assert!(rt.find("detail-shell").is_none());
+    assert!(rt.find("detail-open").is_some());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn opening_lists_again_soon_though_pail_is_behind_terminal() {
     static CALLS: AtomicUsize = AtomicUsize::new(0);
     fn counted(_: &Path) -> Result<Vec<Sandbox>, String> {

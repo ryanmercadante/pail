@@ -10,6 +10,8 @@ pub(super) struct Enabled {
     pub new_sandbox: bool,
     pub settings: bool,
     pub open: bool,
+    /// Open Shell, for a sandbox whose agent isn't already a shell.
+    pub shell: bool,
     pub stop: bool,
     pub remove: bool,
     pub refresh: bool,
@@ -31,6 +33,9 @@ pub(super) fn enabled(s: &State) -> Enabled {
         // within Open's cooldown.
         open: sandbox.is_some_and(|sb| !stopping(sb) && !sb.workspace_missing)
             && s.opening_until.is_none(),
+        shell: sandbox.is_some_and(|sb| {
+            !stopping(sb) && !sb.workspace_missing && sb.agent != Agent::Shell.id()
+        }) && s.opening_until.is_none(),
         stop: sandbox.is_some_and(|sb| sb.status == "running" && !stopping(sb)),
         remove: sandbox.is_some_and(|sb| sb.status == "stopped" && !stopping(sb)),
         refresh: !matches!(s.cli, Cli::Checking),
@@ -40,7 +45,7 @@ pub(super) fn enabled(s: &State) -> Enabled {
 }
 
 /// The menu bar's items, greyed out as `on` says.
-pub(super) fn items(on: Enabled) -> [MenuItem<State>; 9] {
+pub(super) fn items(on: Enabled) -> [MenuItem<State>; 10] {
     [
         MenuItem::about("About Pail", show_about),
         MenuItem::new("New Sandbox…", new_sandbox)
@@ -57,6 +62,11 @@ pub(super) fn items(on: Enabled) -> [MenuItem<State>; 9] {
             .menu("File")
             .enabled(on.open)
             .key_equivalent(shortcuts::parse(shortcuts::OPEN_SESSION)),
+        MenuItem::new("Open Shell", open_shell)
+            .id("open-shell")
+            .menu("File")
+            .enabled(on.shell)
+            .key_equivalent(shortcuts::parse(shortcuts::OPEN_SHELL)),
         MenuItem::new("Stop Sandbox", stop_sandbox)
             .id("stop-sandbox")
             .menu("File")

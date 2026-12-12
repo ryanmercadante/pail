@@ -2,7 +2,8 @@
 //! writes a small `.command` script and asks macOS to open it, which runs it in Terminal (or
 //! whichever app opens `.command` files). Opening a sandbox's agent runs `sbx run --name NAME`
 //! from its workspace; `sbx run` starts a stopped sandbox first, and refuses a name that no
-//! longer exists rather than creating one.
+//! longer exists rather than creating one. Opening a shell in it runs `sbx exec -it`, which
+//! also starts a stopped sandbox, and keeps it running while the shell is open.
 
 use std::io;
 use std::os::unix::fs::PermissionsExt;
@@ -15,8 +16,11 @@ use crate::sandbox::Sandbox;
 /// own.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Job {
-    /// Names the Terminal window or the Rex session.
+    /// Names the Rex session, and the Terminal window or Rex tab unless `window` does.
     pub title: String,
+    /// Names the Terminal window or Rex tab when it isn't `title`: a sandbox's shell goes in the
+    /// sandbox's Rex session, as its own tab.
+    pub window: Option<String>,
     /// What it's for, for the script's comment.
     pub purpose: String,
     /// The folder to start in, when it's there; otherwise the home folder.
@@ -32,6 +36,7 @@ impl Job {
     pub fn agent(sbx: &Path, sandbox: &Sandbox) -> Job {
         Job {
             title: sandbox.name.clone(),
+            window: None,
             purpose: format!("open the {} sandbox's agent", quoted(&sandbox.name)),
             cwd: sandbox.workspaces.first().cloned(),
             argv: vec![
@@ -42,6 +47,34 @@ impl Job {
             ],
             keep_open: false,
         }
+    }
+
+    /// A bash shell in `sandbox`, beside its agent, which `sbx exec` starts in the workspace.
+    /// `--` so a name can't be read as a flag.
+    pub fn shell(sbx: &Path, sandbox: &Sandbox) -> Job {
+        Job {
+            title: sandbox.name.clone(),
+            window: Some(format!("{} shell", sandbox.name)),
+            purpose: format!("open a shell in the {} sandbox", quoted(&sandbox.name)),
+            cwd: sandbox.workspaces.first().cloned(),
+            argv: [
+                sbx.to_string_lossy().as_ref(),
+                "exec",
+                "-it",
+                "--",
+                &sandbox.name,
+                "bash",
+                "-l",
+            ]
+            .map(String::from)
+            .to_vec(),
+            keep_open: false,
+        }
+    }
+
+    /// The Terminal window's or Rex tab's name.
+    pub fn window(&self) -> &str {
+        self.window.as_deref().unwrap_or(&self.title)
     }
 }
 
@@ -85,11 +118,11 @@ pub fn job_script(job: &Job) -> String {
 }
 
 /// Writes `job`'s script into `dir`, readable and runnable only by the user, and returns its
-/// path. Terminal titles the window with the file's name, so it's the job's title.
+/// path. Terminal titles the window with the file's name, so it's the job's window name.
 pub fn write(dir: &Path, job: &Job) -> io::Result<PathBuf> {
     std::fs::create_dir_all(dir)?;
     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
-    let path = dir.join(format!("{}.command", file_name(&job.title)));
+    let path = dir.join(format!("{}.command", file_name(job.window())));
     std::fs::write(&path, job_script(job))?;
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))?;
     Ok(path)
@@ -139,6 +172,28 @@ mod tests {
     }
 
     #[test]
+    fn a_shell_runs_bash_through_sbx_exec_in_a_window_of_its_own() {
+        let job = Job::shell(
+            Path::new("/opt/homebrew/bin/sbx"),
+            &sandbox("codex-my-website", &["/Users/dev/My Website"]),
+        );
+        assert_eq!(
+            job_script(&job),
+            "#!/bin/sh\n# Pail wrote this to open a shell in the codex-my-website sandbox.\ncd -- '/Users/dev/My Website' 2>/dev/null || cd\nexec /opt/homebrew/bin/sbx exec -it -- codex-my-website bash -l\n"
+        );
+        assert_eq!(job.title, "codex-my-website", "the sandbox's Rex session");
+        assert_eq!(job.window(), "codex-my-website shell");
+        let dir = std::env::temp_dir().join(format!("pail test {}-shell", std::process::id()));
+        let path = write(&dir, &job).unwrap();
+        assert_eq!(
+            path.file_name().unwrap(),
+            "codex-my-website_shell.command",
+            "not the agent's script, which Terminal may not have read yet"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn without_a_workspace_it_starts_at_home() {
         let script = script(
             Path::new("/Users/dev/my tools/sbx"),
@@ -170,6 +225,7 @@ mod tests {
     fn a_job_kept_open_waits_for_return() {
         let job = Job {
             title: "Sign in to OpenAI".into(),
+            window: None,
             purpose: "sign in".into(),
             cwd: None,
             argv: vec![
