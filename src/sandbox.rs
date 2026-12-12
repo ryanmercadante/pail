@@ -131,7 +131,9 @@ pub struct Port {
 
 impl Port {
     /// What `sbx port unpublish` takes to remove this one binding and no other:
-    /// `127.0.0.1:3000:3000/tcp4`, or `[::1]:3000:3000/tcp` for an IPv6 address.
+    /// `127.0.0.1:3000:3000/tcp4`, or `[::1]:3000:3000/tcp` for an IPv6 address. One with no Mac
+    /// port yet is only `4000/tcp4`, which removes every binding of that sandbox port: see
+    /// [`Port::unpublishes_alone`].
     pub fn spec(&self) -> String {
         let host = match (self.host_ip.as_str(), self.host_port) {
             (_, None) => String::new(),
@@ -144,6 +146,16 @@ impl Port {
             p => format!("/{p}"),
         };
         format!("{host}{}{protocol}", self.sandbox_port)
+    }
+
+    /// Whether unpublishing it leaves every other port in `all`, its sandbox's ports. sbx v0.56.0
+    /// takes no spec for one without a Mac port, as a stopped sandbox's ephemeral port is, but
+    /// its sandbox port alone, which removes all of that sandbox port's bindings.
+    pub fn unpublishes_alone(&self, all: &[Port]) -> bool {
+        self.host_port.is_some()
+            || !all
+                .iter()
+                .any(|p| p != self && p.sandbox_port == self.sandbox_port)
     }
 
     /// Where it is on the Mac, as people would type it: `localhost:3000` for loopback.
@@ -164,7 +176,10 @@ impl Port {
         let tcp = self.protocol.is_empty() || self.protocol.starts_with("tcp");
         (tcp && !self.inactive && self.host_port.is_some())
             .then(|| format!("http://{}/", self.address()))
-            .map(|url| url.replace("http://0.0.0.0:", "http://localhost:"))
+            .map(|url| {
+                url.replace("http://0.0.0.0:", "http://localhost:")
+                    .replace("http://[::]:", "http://localhost:")
+            })
     }
 }
 
@@ -268,6 +283,19 @@ mod tests {
         assert_eq!(port("127.0.0.1", None, 4000, "tcp4").spec(), "4000/tcp4");
     }
 
+    /// As sbx v0.56.0 did: `4000/tcp4` removed both a stopped sandbox's ephemeral port and its
+    /// 4001→4000, and no spec with an address or port 0 named the ephemeral one alone.
+    #[test]
+    fn a_port_with_no_mac_port_unpublishes_alone_only_when_its_sandbox_ports_only_binding() {
+        let ephemeral = port("127.0.0.1", None, 4000, "tcp4");
+        let fixed = port("127.0.0.1", Some(4001), 4000, "tcp4");
+        let other = port("127.0.0.1", Some(3000), 3000, "tcp4");
+        let all = [ephemeral.clone(), fixed.clone(), other.clone()];
+        assert!(!ephemeral.unpublishes_alone(&all));
+        assert!(fixed.unpublishes_alone(&all));
+        assert!(ephemeral.unpublishes_alone(&[ephemeral.clone(), other]));
+    }
+
     #[test]
     fn a_port_reads_as_where_it_is_on_the_mac() {
         let web = port("127.0.0.1", Some(8080), 3000, "tcp4");
@@ -275,6 +303,10 @@ mod tests {
         assert_eq!(web.url().as_deref(), Some("http://localhost:8080/"));
         assert_eq!(
             port("0.0.0.0", Some(80), 80, "tcp").url().as_deref(),
+            Some("http://localhost:80/")
+        );
+        assert_eq!(
+            port("::", Some(80), 80, "tcp6").url().as_deref(),
             Some("http://localhost:80/")
         );
         assert_eq!(

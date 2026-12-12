@@ -60,8 +60,16 @@ pub(super) fn publish_port(s: &mut State, _: &mut Tx) {
     });
 }
 
-/// A port's Unpublish: removes that one binding. A stopped sandbox stays stopped for it.
+/// A port's Unpublish: removes that one binding, and not when sbx would remove others with it. A
+/// stopped sandbox stays stopped for it.
 pub(super) fn unpublish_port(s: &mut State, port: &Port, _: &mut Tx) {
+    let alone = match &s.ports {
+        Some((name, Ok(all))) if s.selected.as_ref() == Some(name) => port.unpublishes_alone(all),
+        _ => false,
+    };
+    if !alone {
+        return;
+    }
     let (unpublish, port) = (s.backend.unpublish, port.clone());
     port_change(s, "sbx port unpublish", false, move |path, name| {
         unpublish(path, name, &port)

@@ -60,7 +60,7 @@ pub fn section<S: 'static>(sandbox: &Sandbox, p: Ports<S>, k: &Kit) -> El {
         Some(Ok(list)) => body.children(
             list.iter()
                 .enumerate()
-                .map(|(i, port)| port_row(i, port, p.busy, p.unpublish, k)),
+                .map(|(i, port)| port_row(i, port, list, p.busy, p.unpublish, k)),
         ),
     };
     let running = sandbox.status == "running";
@@ -95,10 +95,15 @@ pub fn section<S: 'static>(sandbox: &Sandbox, p: Ports<S>, k: &Kit) -> El {
         .child(body)
 }
 
+/// Why a stopped sandbox's port with no Mac port can't be unpublished: sbx would take its other
+/// bindings of that sandbox port with it.
+pub const UNPUBLISH_WHEN_RUNNING: &str = "Open the sandbox to unpublish this one. Until it has a Mac port, sbx would unpublish the others to the same sandbox port with it.";
+
 /// One port: where it is on the Mac and in the sandbox, then Open and Unpublish.
 fn port_row<S: 'static>(
     i: usize,
     port: &Port,
+    all: &[Port],
     busy: bool,
     unpublish: fn(&mut S, &Port, &mut Tx),
     k: &Kit,
@@ -127,11 +132,16 @@ fn port_row<S: 'static>(
             .key(format!("detail-port-open-{i}"))
     });
     let gone = port.clone();
+    let alone = port.unpublishes_alone(all);
     let remove = IconButton::new(&glyphs::CLOSE)
         .variant(IconButtonVariant::Ghost)
         .label("Unpublish")
-        .help(format!("Unpublish {}", port.address()))
-        .disabled(busy)
+        .help(if alone {
+            format!("Unpublish {}", port.address())
+        } else {
+            UNPUBLISH_WHEN_RUNNING.into()
+        })
+        .disabled(busy || !alone)
         .on_press_tx(move |s: &mut S, tx: &mut Tx| unpublish(s, &gone, tx))
         .build(k)
         .key(format!("detail-port-unpublish-{i}"));

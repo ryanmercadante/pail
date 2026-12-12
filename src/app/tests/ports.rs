@@ -191,6 +191,46 @@ fn a_stopped_sandbox_lists_its_ports_inactive_and_only_unpublishes() {
     assert_eq!(text_of(&rt, "detail-ports-none").as_deref(), Some("None"));
 }
 
+/// sbx can only unpublish a stopped sandbox's port with no Mac port by its sandbox port, which
+/// takes every binding of it: so not while another is there.
+#[test]
+fn a_port_with_no_mac_port_isnt_unpublished_with_others_of_its_sandbox_port() {
+    let (fake, backend) = fake_backend!(FAKE);
+    let port = |host_port| Port {
+        host_ip: "127.0.0.1".into(),
+        host_port,
+        sandbox_port: 4000,
+        protocol: "tcp4".into(),
+        inactive: true,
+    };
+    fake.lock()
+        .unwrap()
+        .ports
+        .insert("codex-pail".into(), vec![port(None), port(Some(4001))]);
+    let mut rt = with_ports(backend);
+    click(&mut rt, "codex-pail");
+    wait_until(&mut rt, ports_in);
+
+    click(&mut rt, "detail-port-unpublish-0");
+    settle(&mut rt);
+    assert!(rt.state.port_busy.is_none());
+    assert!(fake.lock().unwrap().asked.is_empty(), "it'd take 4001 too");
+
+    click(&mut rt, "detail-port-unpublish-1");
+    wait_until(&mut rt, |s| s.port_busy.is_none() && ports_in(s));
+    click(&mut rt, "detail-port-unpublish-0");
+    wait_until(&mut rt, |s| s.port_busy.is_none() && ports_in(s));
+    assert_eq!(
+        fake.lock().unwrap().asked,
+        [
+            "unpublish codex-pail 127.0.0.1:4001:4000/tcp4",
+            "unpublish codex-pail 4000/tcp4"
+        ],
+        "alone, it goes"
+    );
+    assert_eq!(text_of(&rt, "detail-ports-none").as_deref(), Some("None"));
+}
+
 #[test]
 fn says_when_whats_typed_isnt_a_port_or_sbx_refuses_it() {
     let (fake, backend) = fake_backend!(FAKE);
