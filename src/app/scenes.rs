@@ -23,6 +23,12 @@ pub(super) const SCENES: &[Scene] = &[
         sample_scene(s, None);
         new_form(s).choose("/Users/dev/code/My Website".into())
     }),
+    ("new-sandbox-more", |s| {
+        sample_scene(s, None);
+        let draft = new_form(s);
+        draft.choose("/Users/dev/code/My Website".into());
+        draft.more = true
+    }),
     ("new-sandbox-taken", |s| {
         sample_scene(s, None);
         new_form(s).choose("/Users/dev/code/pail".into())

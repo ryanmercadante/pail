@@ -1,10 +1,13 @@
 //! The New Sandbox dialog: a name, a folder picked in the native folder picker (which suggests a
-//! name when none was typed), and the agent, with the `sbx create` command Create runs.
+//! name when none was typed), the agent, and a closed More options section, with the `sbx create`
+//! command Create runs.
 
 use std::path::{Path, PathBuf};
 
 use rune::{El, Key, KeyEvent, Mods, TextEdit, Tx, col, row, text};
-use rune_kit::{Button, ButtonVariant, Callout, Dialog, Field, Kit, Loader, TextInput};
+use rune_kit::{
+    Button, ButtonVariant, Callout, Collapsible, Dialog, Field, Kit, Loader, TextInput,
+};
 
 use crate::cli::shell::quoted;
 use crate::sandbox::Sandbox;
@@ -20,6 +23,8 @@ pub struct Draft {
     pub folder: Option<PathBuf>,
     /// The name last suggested for a folder, so picking another can tell whether it was edited.
     suggested: String,
+    /// More options is open. It starts closed, and closing it keeps what's in it.
+    pub more: bool,
     /// `sbx create` is running. The form stays up, unchangeable, until it answers.
     pub creating: bool,
     /// Why the last Create failed, shown until the next one.
@@ -208,6 +213,16 @@ pub fn dialog<S: 'static>(
         .build(k)
         .key("new-agent");
     // Once there's something to create.
+    let more = Collapsible::new("More options", draft.more)
+        .arrow_always()
+        .disabled(creating)
+        .on_toggle(move |s: &mut S| {
+            if let Some(draft) = access(s) {
+                draft.more = !draft.more
+            }
+        })
+        .build(k)
+        .key("new-more");
     let preview = draft
         .folder
         .as_deref()
@@ -250,6 +265,7 @@ pub fn dialog<S: 'static>(
         .child(name_field)
         .child(folder_row)
         .child(agent)
+        .child(more)
         .children(preview)
         .children(error);
 

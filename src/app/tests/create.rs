@@ -222,6 +222,57 @@ fn create_runs_sbx_and_selects_the_new_sandbox() {
 }
 
 #[test]
+fn more_options_starts_closed_and_changes_nothing_by_being_opened() {
+    static MADE: Mutex<Vec<(String, String, PathBuf)>> = Mutex::new(Vec::new());
+    fn create(_: &Path, name: &str, agent: &str, folder: &Path) -> Result<(), String> {
+        MADE.lock()
+            .unwrap()
+            .push((name.into(), agent.into(), folder.into()));
+        Ok(())
+    }
+    let mut rt = launch_with(
+        (900.0, 600.0),
+        Backend {
+            check: sample_ready,
+            list: list_samples,
+            create,
+            ..offline()
+        },
+    );
+    wait_until(&mut rt, loaded);
+    open_new_sandbox(&mut rt);
+    choose_in(&mut rt, Some("/Users/dev/code/site"));
+    assert!(!rt.state.draft().unwrap().more, "it starts closed");
+    assert_eq!(
+        text_of(&rt, "new-more/trigger/title").as_deref(),
+        Some("More options")
+    );
+
+    click(&mut rt, "new-more/trigger");
+    assert!(rt.state.draft().unwrap().more, "a click opens it");
+    assert_eq!(
+        text_of(&rt, "new-command/value").as_deref(),
+        Some("sbx create --name codex-site codex /Users/dev/code/site"),
+        "opening it changes nothing in the command"
+    );
+    click(&mut rt, "new-more/trigger");
+    assert!(!rt.state.draft().unwrap().more, "and another closes it");
+    click(&mut rt, "new-more/trigger");
+
+    click(&mut rt, "new-create");
+    wait_until(&mut rt, |s| !s.draft().is_some_and(|d| d.creating));
+    assert_eq!(
+        *MADE.lock().unwrap(),
+        [(
+            "codex-site".to_owned(),
+            "codex".to_owned(),
+            PathBuf::from("/Users/dev/code/site")
+        )],
+        "the same create as with it closed"
+    );
+}
+
+#[test]
 fn a_double_click_or_return_while_creating_creates_once() {
     static CALLS: AtomicUsize = AtomicUsize::new(0);
     static GO: Mutex<()> = Mutex::new(());
