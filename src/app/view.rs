@@ -32,8 +32,13 @@ pub(super) static NEW_ICON: Icon = Icon {
 /// and scrolls it into view. False when there are no rows to move through.
 pub(super) fn step_selection(s: &mut State, by: isize, tx: &mut Tx) -> bool {
     let rows = rows(s);
-    if rows.is_empty() { return false }
-    let at = s.selected.as_deref().and_then(|name| rows.iter().position(|r| r.name == name));
+    if rows.is_empty() {
+        return false;
+    }
+    let at = s
+        .selected
+        .as_deref()
+        .and_then(|name| rows.iter().position(|r| r.name == name));
     let next = match at {
         Some(i) => i.saturating_add_signed(by).min(rows.len() - 1),
         None => 0,
@@ -47,20 +52,26 @@ pub(super) fn step_selection(s: &mut State, by: isize, tx: &mut Tx) -> bool {
 /// While the list has focus it moves the selection itself; this covers the arrows before
 /// anything has focus, such as right after launch.
 pub(super) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if ev.mods != Mods::default() { return false }
+    if ev.mods != Mods::default() {
+        return false;
+    }
     match s.modal {
         // Their own controls take keys.
         Modal::Settings | Modal::Remove(_) => return false,
         // Esc closes the form, also from its name field; not while creating, which
         // `Modal::close` waits for.
         Modal::NewSandbox(_) => {
-            if ev.key == Key::Escape { s.modal.close() }
+            if ev.key == Key::Escape {
+                s.modal.close()
+            }
             return ev.key == Key::Escape;
         }
         Modal::None => {}
     }
 
-    if tx.focused().is_some() { return false }
+    if tx.focused().is_some() {
+        return false;
+    }
     match ev.key {
         Key::Up => step_selection(s, -1, tx),
         Key::Down => step_selection(s, 1, tx),
@@ -71,93 +82,206 @@ pub(super) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
 pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     menu::sync(s);
     let k = Kit::neutral(s.scheme.dark(cx.system_dark()));
-    let mut sidebar = rows(s).iter().fold(Sidebar::new().label("Sandboxes"), |list, sb| {
-        let name = sb.name.clone();
-        let select = name.clone();
-        let shown = if s.stopping.contains(&name) { "stopping" } else { sb.status.as_str() };
-        let row = SidebarRow::new(name.clone())
-            .trailing(status::badge(shown, &k))
-            .selected(s.selected.as_deref() == Some(name.as_str()))
-            .on_select(move |s: &mut State, _: &mut Tx| {
-                s.selected = Some(select.clone());
-                cancel_new_sandbox(s);
-            });
-        list.child(row.build(&k).key(name))
-    });
+    let mut sidebar = rows(s)
+        .iter()
+        .fold(Sidebar::new().label("Sandboxes"), |list, sb| {
+            let name = sb.name.clone();
+            let select = name.clone();
+            let shown = if s.stopping.contains(&name) {
+                "stopping"
+            } else {
+                sb.status.as_str()
+            };
+            let row = SidebarRow::new(name.clone())
+                .trailing(status::badge(shown, &k))
+                .selected(s.selected.as_deref() == Some(name.as_str()))
+                .on_select(move |s: &mut State, _: &mut Tx| {
+                    s.selected = Some(select.clone());
+                    cancel_new_sandbox(s);
+                });
+            list.child(row.build(&k).key(name))
+        });
     let mut layer = Vec::new();
     let card = match &s.cli {
         Cli::Ready { version, .. } => {
             sidebar = sidebar
-                .header(row().w_full().pl(8.0).center_y()
-                    .child(text("Sandboxes").font(k.ty.small_medium).color(k.c.text_faint).grow(1.0))
-                    .child(IconButton::new(&NEW_ICON).variant(IconButtonVariant::Ghost).label("New Sandbox").help("New Sandbox (⌘N)")
-                        .on_press_tx(new_sandbox).build(&k).key("new-sandbox-button")))
-                .footer(row().w_full().gap(8.0).center_y()
-                    .child(col().gap(2.0).grow(1.0)
-                        .children(s.refresh_failed.as_ref().map(|message| {
-                            text("Couldn't refresh").key("refresh-failed").font(k.ty.small).color(k.c.warning.fg).help(message.clone())
-                        }))
-                        .child(text(format!("sbx {version}")).key("cli-version").font(k.ty.small).color(k.c.text_faint)))
-                    .child(IconButton::new(&SETTINGS_ICON).variant(IconButtonVariant::Ghost).label("Settings").help("Settings (⌘,)")
-                        .on_press_tx(open_settings).build(&k).key("settings-button")));
+                .header(
+                    row()
+                        .w_full()
+                        .pl(8.0)
+                        .center_y()
+                        .child(
+                            text("Sandboxes")
+                                .font(k.ty.small_medium)
+                                .color(k.c.text_faint)
+                                .grow(1.0),
+                        )
+                        .child(
+                            IconButton::new(&NEW_ICON)
+                                .variant(IconButtonVariant::Ghost)
+                                .label("New Sandbox")
+                                .help("New Sandbox (⌘N)")
+                                .on_press_tx(new_sandbox)
+                                .build(&k)
+                                .key("new-sandbox-button"),
+                        ),
+                )
+                .footer(
+                    row()
+                        .w_full()
+                        .gap(8.0)
+                        .center_y()
+                        .child(
+                            col()
+                                .gap(2.0)
+                                .grow(1.0)
+                                .children(s.refresh_failed.as_ref().map(|message| {
+                                    text("Couldn't refresh")
+                                        .key("refresh-failed")
+                                        .font(k.ty.small)
+                                        .color(k.c.warning.fg)
+                                        .help(message.clone())
+                                }))
+                                .child(
+                                    text(format!("sbx {version}"))
+                                        .key("cli-version")
+                                        .font(k.ty.small)
+                                        .color(k.c.text_faint),
+                                ),
+                        )
+                        .child(
+                            IconButton::new(&SETTINGS_ICON)
+                                .variant(IconButtonVariant::Ghost)
+                                .label("Settings")
+                                .help("Settings (⌘,)")
+                                .on_press_tx(open_settings)
+                                .build(&k)
+                                .key("settings-button"),
+                        ),
+                );
             match &s.modal {
-                Modal::NewSandbox(draft) => new_sandbox::dialog(draft, rows(s), s.openai == Account::Missing, &k, &mut layer,
-                    new_sandbox::Actions { access: State::draft_mut, cancel: cancel_new_sandbox, choose: choose_folder, create }),
-                Modal::Remove(removal) => remove::dialog(removal, &k, &mut layer,
-                    remove::Actions { access: State::removal_mut, cancel: cancel_remove, remove: remove_sandbox }),
+                Modal::NewSandbox(draft) => new_sandbox::dialog(
+                    draft,
+                    rows(s),
+                    s.openai == Account::Missing,
+                    &k,
+                    &mut layer,
+                    new_sandbox::Actions {
+                        access: State::draft_mut,
+                        cancel: cancel_new_sandbox,
+                        choose: choose_folder,
+                        create,
+                    },
+                ),
+                Modal::Remove(removal) => remove::dialog(
+                    removal,
+                    &k,
+                    &mut layer,
+                    remove::Actions {
+                        access: State::removal_mut,
+                        cancel: cancel_remove,
+                        remove: remove_sandbox,
+                    },
+                ),
                 // Settings shows with or without sbx, below.
                 Modal::Settings | Modal::None => {}
             }
             match rows(s) {
-                [] => inventory::view(&s.inventory, &k, inventory::Actions {
-                    reload: |s, _| refresh(s),
-                    sign_in: docker_sign_in,
-                    diagnose,
-                    app: open_in(s).label(),
-                    opening: s.opening_until.is_some(),
-                    error: s.open_failed.as_ref()
-                        .filter(|(title, _)| [inventory::SIGN_IN_TITLE, inventory::DIAGNOSE_TITLE].contains(&title.as_str()))
-                        .map(|(_, why)| why.clone()),
-                }),
+                [] => inventory::view(
+                    &s.inventory,
+                    &k,
+                    inventory::Actions {
+                        reload: |s, _| refresh(s),
+                        sign_in: docker_sign_in,
+                        diagnose,
+                        app: open_in(s).label(),
+                        opening: s.opening_until.is_some(),
+                        error: s
+                            .open_failed
+                            .as_ref()
+                            .filter(|(title, _)| {
+                                [inventory::SIGN_IN_TITLE, inventory::DIAGNOSE_TITLE]
+                                    .contains(&title.as_str())
+                            })
+                            .map(|(_, why)| why.clone()),
+                    },
+                ),
                 rows => {
-                    let sandbox = s.selected.as_deref().and_then(|name| rows.iter().find(|r| r.name == name));
-                    let failed = |failed: &Option<(String, String)>| failed.as_ref().filter(|(name, _)| s.selected.as_ref() == Some(name)).map(|(_, why)| why.clone());
-                    detail::view(sandbox, &k,
-                        detail::Open { app: open_in(s).label(), opening: s.opening_until.is_some(), error: failed(&s.open_failed), press: open_session },
-                        detail::Stop { stopping: sandbox.is_some_and(|sb| s.stopping.contains(&sb.name)), error: failed(&s.stop_failed), press: stop_sandbox, remove: ask_remove })
+                    let sandbox = s
+                        .selected
+                        .as_deref()
+                        .and_then(|name| rows.iter().find(|r| r.name == name));
+                    let failed = |failed: &Option<(String, String)>| {
+                        failed
+                            .as_ref()
+                            .filter(|(name, _)| s.selected.as_ref() == Some(name))
+                            .map(|(_, why)| why.clone())
+                    };
+                    detail::view(
+                        sandbox,
+                        &k,
+                        detail::Open {
+                            app: open_in(s).label(),
+                            opening: s.opening_until.is_some(),
+                            error: failed(&s.open_failed),
+                            press: open_session,
+                        },
+                        detail::Stop {
+                            stopping: sandbox.is_some_and(|sb| s.stopping.contains(&sb.name)),
+                            error: failed(&s.stop_failed),
+                            press: stop_sandbox,
+                            remove: ask_remove,
+                        },
+                    )
                 }
             }
         }
         cli => setup::view(cli, &k, |s: &mut State, _: &mut Tx| start_check(s)),
     };
     if s.settings_open() {
-        let sign_in_failed = s.open_failed.as_ref().filter(|(title, _)| title == accounts::SIGN_IN_TITLE).map(|(_, why)| why.clone());
-        let section = accounts::section(accounts::Section {
-            account: s.openai.clone(),
-            key: s.key_entry.clone(),
-            busy: s.account_busy,
-            error: s.account_error.clone().or(sign_in_failed),
-            app: open_in(s).label(),
-            sign_in,
-            use_key,
-            key_edit: |s: &mut State| s.key_entry.get_or_insert_with(TextEdit::default),
-            save_key,
-            cancel_key,
-            remove: remove_account,
-        }, &k);
-        settings::dialog(settings::View {
-            page: s.settings_page,
-            chosen: open_in(s),
-            rex_installed: s.rex.is_some(),
-            scheme: s.scheme,
-            pick_scheme,
-            go: settings_page,
-            pick: pick_open_in,
-            close: close_settings,
-        }, section, &k, &mut layer);
+        let sign_in_failed = s
+            .open_failed
+            .as_ref()
+            .filter(|(title, _)| title == accounts::SIGN_IN_TITLE)
+            .map(|(_, why)| why.clone());
+        let section = accounts::section(
+            accounts::Section {
+                account: s.openai.clone(),
+                key: s.key_entry.clone(),
+                busy: s.account_busy,
+                error: s.account_error.clone().or(sign_in_failed),
+                app: open_in(s).label(),
+                sign_in,
+                use_key,
+                key_edit: |s: &mut State| s.key_entry.get_or_insert_with(TextEdit::default),
+                save_key,
+                cancel_key,
+                remove: remove_account,
+            },
+            &k,
+        );
+        settings::dialog(
+            settings::View {
+                page: s.settings_page,
+                chosen: open_in(s),
+                rex_installed: s.rex.is_some(),
+                scheme: s.scheme,
+                pick_scheme,
+                go: settings_page,
+                pick: pick_open_in,
+                close: close_settings,
+            },
+            section,
+            &k,
+            &mut layer,
+        );
     }
     let window = SplitView::new(card)
-        .sidebar(&s.sidebar, |s: &mut State| &mut s.sidebar, sidebar.build(&k))
+        .sidebar(
+            &s.sidebar,
+            |s: &mut State| &mut s.sidebar,
+            sidebar.build(&k),
+        )
         .titlebar_inset(cx.titlebar_inset())
         .frame_inset(INSET)
         .toolbar_in_panel()

@@ -20,7 +20,13 @@ pub struct Removal {
 
 impl Removal {
     pub fn new(sandbox: &Sandbox) -> Removal {
-        Removal { name: sandbox.name.clone(), workspaces: sandbox.workspaces.clone(), typed: TextEdit::default(), removing: false, error: None }
+        Removal {
+            name: sandbox.name.clone(),
+            workspaces: sandbox.workspaces.clone(),
+            typed: TextEdit::default(),
+            removing: false,
+            error: None,
+        }
     }
 
     /// The sandbox's name has been typed, exactly, and it isn't already being removed.
@@ -41,30 +47,55 @@ pub struct Actions<S> {
 
 /// The dialog on `layer`. Cancel, Esc and a click outside close it, except while `sbx rm` runs.
 pub fn dialog<S: 'static>(removal: &Removal, k: &Kit, layer: &mut Vec<El>, actions: Actions<S>) {
-    let Actions { access, cancel, remove } = actions;
+    let Actions {
+        access,
+        cancel,
+        remove,
+    } = actions;
     let removing = removal.removing;
-    let strong = text(removal.name.clone()).font(k.ty.ui_medium).color(k.c.text_base).selectable(true).wrap();
+    let strong = text(removal.name.clone())
+        .font(k.ty.ui_medium)
+        .color(k.c.text_base)
+        .selectable(true)
+        .wrap();
     let say = |t: String| text(t).font(k.ty.ui).color(k.c.text_muted).wrap();
     let kept = match removal.workspaces.as_slice() {
         [] => None,
         [one] => Some(format!("The files in {one} stay on your Mac.")),
-        many => Some(format!("The files in these folders stay on your Mac:\n{}", many.join("\n"))),
+        many => Some(format!(
+            "The files in these folders stay on your Mac:\n{}",
+            many.join("\n")
+        )),
     };
-    let field = Field::new().label(format!("Type {} to confirm", removal.name))
-        .control(TextInput::new(&removal.typed).label("Sandbox name").width(None).read_only(removing)
-            .on_edit(move |s: &mut S| &mut access(s).expect("the dialog shows a removal").typed)
-            // Return removes, as the default button would, once confirmed.
-            .on_submit(remove)
-            // The field would otherwise keep Esc to itself.
-            .on_key(move |s: &mut S, ev: &KeyEvent, _: &mut Tx| {
-                let esc = ev.key == Key::Escape && ev.mods == Mods::default();
-                if esc { cancel(s) }
-                esc
-            })
-            .build(k).key("remove-name"))
+    let field = Field::new()
+        .label(format!("Type {} to confirm", removal.name))
+        .control(
+            TextInput::new(&removal.typed)
+                .label("Sandbox name")
+                .width(None)
+                .read_only(removing)
+                .on_edit(move |s: &mut S| &mut access(s).expect("the dialog shows a removal").typed)
+                // Return removes, as the default button would, once confirmed.
+                .on_submit(remove)
+                // The field would otherwise keep Esc to itself.
+                .on_key(move |s: &mut S, ev: &KeyEvent, _: &mut Tx| {
+                    let esc = ev.key == Key::Escape && ev.mods == Mods::default();
+                    if esc {
+                        cancel(s)
+                    }
+                    esc
+                })
+                .build(k)
+                .key("remove-name"),
+        )
         .build(k);
     let error = removal.error.as_ref().map(|message| {
-        Callout::danger().title("Couldn't remove the sandbox").description(message.clone()).role("alert").build(k).key("remove-error")
+        Callout::danger()
+            .title("Couldn't remove the sandbox")
+            .description(message.clone())
+            .role("alert")
+            .build(k)
+            .key("remove-error")
     });
     let body = col().key("remove-sandbox").w_full().padding(20.0).gap(12.0)
         .child(strong.key("remove-title"))
@@ -74,12 +105,29 @@ pub fn dialog<S: 'static>(removal: &Removal, k: &Kit, layer: &mut Vec<El>, actio
         .children(error);
 
     let remove_button = if removing {
-        Button::new("Removing…").variant(ButtonVariant::Loading).leading(Loader::new().size(12.0).build(k))
+        Button::new("Removing…")
+            .variant(ButtonVariant::Loading)
+            .leading(Loader::new().size(12.0).build(k))
     } else {
-        Button::new("Remove").variant(ButtonVariant::Danger).disabled(!removal.confirmed()).on_press_tx(remove)
+        Button::new("Remove")
+            .variant(ButtonVariant::Danger)
+            .disabled(!removal.confirmed())
+            .on_press_tx(remove)
     };
-    let footer = row().w_full().padding(12.0).gap(8.0).center_y().justify_end()
-        .child(Button::new("Cancel").variant(ButtonVariant::Ghost).disabled(removing).on_press(cancel).build(k).key("remove-cancel"))
+    let footer = row()
+        .w_full()
+        .padding(12.0)
+        .gap(8.0)
+        .center_y()
+        .justify_end()
+        .child(
+            Button::new("Cancel")
+                .variant(ButtonVariant::Ghost)
+                .disabled(removing)
+                .on_press(cancel)
+                .build(k)
+                .key("remove-cancel"),
+        )
         .child(remove_button.build(k).key("remove-confirm"));
 
     Dialog::new("remove-dialog", "Remove Sandbox")

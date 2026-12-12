@@ -12,28 +12,60 @@ fn shown(rt: &mut Runtime<State>) -> Enabled {
 
 /// Enabled with only the sandbox items given on, besides New Sandbox, Settings and Refresh.
 fn listed(open: bool, stop: bool, remove: bool) -> Enabled {
-    Enabled { new_sandbox: true, settings: true, open, stop, remove, refresh: true, ..ALL_OFF }
+    Enabled {
+        new_sandbox: true,
+        settings: true,
+        open,
+        stop,
+        remove,
+        refresh: true,
+        ..ALL_OFF
+    }
 }
 
-const BEHIND_A_DIALOG: Enabled = Enabled { refresh: true, ..ALL_OFF };
-const ALL_OFF: Enabled = Enabled { new_sandbox: false, settings: false, open: false, stop: false, remove: false, refresh: false, license: false, notices: false };
+const BEHIND_A_DIALOG: Enabled = Enabled {
+    refresh: true,
+    ..ALL_OFF
+};
+const ALL_OFF: Enabled = Enabled {
+    new_sandbox: false,
+    settings: false,
+    open: false,
+    stop: false,
+    remove: false,
+    refresh: false,
+    license: false,
+    notices: false,
+};
 
 #[test]
 fn the_menu_bar_greys_out_what_cant_act_now() {
     let mut rt = runtime((900.0, 600.0));
     rt.update(|s, _| s.selected = None);
-    assert_eq!(shown(&mut rt), listed(false, false, false), "nothing selected");
+    assert_eq!(
+        shown(&mut rt),
+        listed(false, false, false),
+        "nothing selected"
+    );
 
     click(&mut rt, LONG_NAME);
     assert_eq!(shown(&mut rt), listed(true, true, false), "running");
-    rt.update(|s, _| { s.stopping.insert(LONG_NAME.into()); });
+    rt.update(|s, _| {
+        s.stopping.insert(LONG_NAME.into());
+    });
     assert_eq!(shown(&mut rt), listed(false, false, false), "stopping");
-    rt.update(|s, _| { s.stopping.clear(); });
+    rt.update(|s, _| {
+        s.stopping.clear();
+    });
 
     click(&mut rt, "codex-pail");
     assert_eq!(shown(&mut rt), listed(true, false, true), "stopped");
     rt.update(|s, _| missing_workspace(s, "codex-pail"));
-    assert_eq!(shown(&mut rt), listed(false, false, true), "its workspace folder is missing");
+    assert_eq!(
+        shown(&mut rt),
+        listed(false, false, true),
+        "its workspace folder is missing"
+    );
 
     click(&mut rt, "claude-api-server");
     assert_eq!(shown(&mut rt), listed(true, false, false), "creating");
@@ -51,8 +83,18 @@ fn the_menu_bar_greys_out_what_cant_act_now() {
     rt.update(ask_remove);
     assert_eq!(shown(&mut rt), BEHIND_A_DIALOG, "behind Remove");
 
-    rt.update(|s, _| { s.modal.close(); s.cli = Cli::Checking; });
-    assert_eq!(shown(&mut rt), Enabled { settings: true, ..ALL_OFF }, "while sbx is being looked for");
+    rt.update(|s, _| {
+        s.modal.close();
+        s.cli = Cli::Checking;
+    });
+    assert_eq!(
+        shown(&mut rt),
+        Enabled {
+            settings: true,
+            ..ALL_OFF
+        },
+        "while sbx is being looked for"
+    );
 }
 
 #[test]
@@ -62,7 +104,10 @@ fn open_stays_greyed_out_through_its_cooldown() {
     click(&mut rt, LONG_NAME);
     rt.update(open_session);
     rt.frame(1.0 / 60.0);
-    assert!(!menu::enabled(&rt.state).open, "Open waits out its cooldown");
+    assert!(
+        !menu::enabled(&rt.state).open,
+        "Open waits out its cooldown"
+    );
     wait_until(&mut rt, |s| s.opening_until.is_none());
     assert!(shown(&mut rt).open, "and comes back after it");
     let _ = std::fs::remove_dir_all(&dir);
@@ -71,14 +116,32 @@ fn open_stays_greyed_out_through_its_cooldown() {
 #[test]
 fn help_opens_the_documents_the_app_carries() {
     // As the debug app: the license, but no notices.
-    fn documents() -> Documents { Documents { license: Some("/Applications/Pail.app/Contents/Resources/LICENSE.txt".into()), notices: None } }
-    let mut rt = launch_with((900.0, 600.0), Backend { documents, ..offline() });
+    fn documents() -> Documents {
+        Documents {
+            license: Some("/Applications/Pail.app/Contents/Resources/LICENSE.txt".into()),
+            notices: None,
+        }
+    }
+    let mut rt = launch_with(
+        (900.0, 600.0),
+        Backend {
+            documents,
+            ..offline()
+        },
+    );
     wait_until(&mut rt, loaded);
     let on = shown(&mut rt);
     assert!(on.license && !on.notices);
     rt.update(open_notices);
     rt.update(open_license);
     rt.frame(1.0 / 60.0);
-    let opened: Vec<_> = rt.take_path_requests().into_iter().map(|r| (r.action, r.path)).collect();
-    assert_eq!(opened, [(rune::PathAction::Open, documents().license.unwrap())]);
+    let opened: Vec<_> = rt
+        .take_path_requests()
+        .into_iter()
+        .map(|r| (r.action, r.path))
+        .collect();
+    assert_eq!(
+        opened,
+        [(rune::PathAction::Open, documents().license.unwrap())]
+    );
 }

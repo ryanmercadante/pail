@@ -31,36 +31,66 @@ struct Group {
 }
 
 const GROUPS: &[Group] = &[
-    Group { key: "shortcuts-sandboxes", heading: "Sandboxes", rows: &[
-        ("New sandbox", Keys::Menu(NEW_SANDBOX)),
-        ("Open the selected sandbox's session", Keys::Menu(OPEN_SESSION)),
-        ("Refresh the list", Keys::Menu(REFRESH)),
-        ("Select the previous or next sandbox", Keys::Any(&["↑", "↓"])),
-    ] },
-    Group { key: "shortcuts-dialogs", heading: "Dialogs", rows: &[
-        ("Create the sandbox, or confirm Remove", Keys::Any(&["↩"])),
-        ("Close the dialog", Keys::Any(&["Esc"])),
-    ] },
-    Group { key: "shortcuts-app", heading: "Pail", rows: &[
-        ("Settings", Keys::Menu(SETTINGS)),
-        ("Quit Pail", Keys::Menu(QUIT)),
-    ] },
+    Group {
+        key: "shortcuts-sandboxes",
+        heading: "Sandboxes",
+        rows: &[
+            ("New sandbox", Keys::Menu(NEW_SANDBOX)),
+            (
+                "Open the selected sandbox's session",
+                Keys::Menu(OPEN_SESSION),
+            ),
+            ("Refresh the list", Keys::Menu(REFRESH)),
+            (
+                "Select the previous or next sandbox",
+                Keys::Any(&["↑", "↓"]),
+            ),
+        ],
+    },
+    Group {
+        key: "shortcuts-dialogs",
+        heading: "Dialogs",
+        rows: &[
+            ("Create the sandbox, or confirm Remove", Keys::Any(&["↩"])),
+            ("Close the dialog", Keys::Any(&["Esc"])),
+        ],
+    },
+    Group {
+        key: "shortcuts-app",
+        heading: "Pail",
+        rows: &[
+            ("Settings", Keys::Menu(SETTINGS)),
+            ("Quit Pail", Keys::Menu(QUIT)),
+        ],
+    },
 ];
 
 /// The Shortcuts page of Settings.
 pub fn page(k: &Kit) -> El {
     let sections = GROUPS.iter().map(|Group { key, heading, rows }| {
-        let rows = rows.iter().enumerate().map(|(i, (action, keys))| {
-            let caps = match keys {
-                Keys::Menu(shortcut) => Keybind::new(&parse(shortcut).menu_keycaps()).build(k),
-                Keys::Any(each) => each.iter().fold(row().gap(6.0).center_y(), |caps, key| caps.child(Keybind::new(&[key]).build(k))),
-            };
-            settings::setting(&format!("{key}-{i}"), settings::title(k, *action).key("action"), caps.key("keys"))
-        }).collect();
+        let rows = rows
+            .iter()
+            .enumerate()
+            .map(|(i, (action, keys))| {
+                let caps = match keys {
+                    Keys::Menu(shortcut) => Keybind::new(&parse(shortcut).menu_keycaps()).build(k),
+                    Keys::Any(each) => each.iter().fold(row().gap(6.0).center_y(), |caps, key| {
+                        caps.child(Keybind::new(&[key]).build(k))
+                    }),
+                };
+                settings::setting(
+                    &format!("{key}-{i}"),
+                    settings::title(k, *action).key("action"),
+                    caps.key("keys"),
+                )
+            })
+            .collect();
         settings::section(k, key, heading, rows)
     });
-    col().children(sections)
-        .child(settings::description(k, "Stop Sandbox and Remove Sandbox… are in the File menu.").key("shortcuts-menu-note"))
+    col().children(sections).child(
+        settings::description(k, "Stop Sandbox and Remove Sandbox… are in the File menu.")
+            .key("shortcuts-menu-note"),
+    )
 }
 
 #[cfg(test)]

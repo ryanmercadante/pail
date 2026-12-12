@@ -20,13 +20,18 @@ use std::path::{Path, PathBuf};
 
 use rune::machine::{Attempt, Seq};
 use rune::prefs::Prefs;
-use rune::{AboutPanel, AppHandle, AppSpec, Chrome, Cx, El, FileDialogOptions, Icon, Key, KeyEvent, MenuItem, Mods, TextEdit, Tx, WakeKey, col, row, text};
+use rune::{
+    AboutPanel, AppHandle, AppSpec, Chrome, Cx, El, FileDialogOptions, Icon, Key, KeyEvent,
+    MenuItem, Mods, TextEdit, Tx, WakeKey, col, row, text,
+};
 use rune_kit::shell::{PaneState, Sidebar, SidebarRow, SplitView};
 use rune_kit::{IconButton, IconButtonVariant, Kit};
 
 use crate::cli::{rex, sbx, session};
 use crate::sandbox::{self, Sandbox};
-use crate::ui::{accounts, detail, inventory, new_sandbox, remove, settings, setup, shortcuts, status};
+use crate::ui::{
+    accounts, detail, inventory, new_sandbox, remove, settings, setup, shortcuts, status,
+};
 use accounts::Account;
 use inventory::{Inventory, Trouble};
 use new_sandbox::{AGENT, Draft};
@@ -171,27 +176,41 @@ impl Modal {
             Modal::Remove(removal) => removal.removing,
             Modal::Settings | Modal::None => false,
         };
-        if !waiting { *self = Modal::None }
+        if !waiting {
+            *self = Modal::None
+        }
     }
 }
 
 impl State {
     /// The New Sandbox form, while it's up.
     fn draft(&self) -> Option<&Draft> {
-        match &self.modal { Modal::NewSandbox(draft) => Some(draft), _ => None }
+        match &self.modal {
+            Modal::NewSandbox(draft) => Some(draft),
+            _ => None,
+        }
     }
 
     fn draft_mut(&mut self) -> Option<&mut Draft> {
-        match &mut self.modal { Modal::NewSandbox(draft) => Some(draft), _ => None }
+        match &mut self.modal {
+            Modal::NewSandbox(draft) => Some(draft),
+            _ => None,
+        }
     }
 
     /// Remove's confirmation, while it's up.
     fn removal(&self) -> Option<&remove::Removal> {
-        match &self.modal { Modal::Remove(removal) => Some(removal), _ => None }
+        match &self.modal {
+            Modal::Remove(removal) => Some(removal),
+            _ => None,
+        }
     }
 
     fn removal_mut(&mut self) -> Option<&mut remove::Removal> {
-        match &mut self.modal { Modal::Remove(removal) => Some(removal), _ => None }
+        match &mut self.modal {
+            Modal::Remove(removal) => Some(removal),
+            _ => None,
+        }
     }
 
     fn settings_open(&self) -> bool {
@@ -205,7 +224,12 @@ fn rows(s: &State) -> &[Sandbox] {
 }
 
 /// Runs `work` on a task thread and applies its answer with `apply` back on the UI thread.
-fn in_background<T: Send + 'static>(s: &State, name: &str, work: impl FnOnce() -> T + Send + 'static, apply: fn(&mut State, T, &mut Tx)) -> Result<(), String> {
+fn in_background<T: Send + 'static>(
+    s: &State,
+    name: &str,
+    work: impl FnOnce() -> T + Send + 'static,
+    apply: fn(&mut State, T, &mut Tx),
+) -> Result<(), String> {
     let handle = s.handle.clone();
     rune::task::spawn(name, move || {
         let answer = work();
@@ -216,12 +240,18 @@ fn in_background<T: Send + 'static>(s: &State, name: &str, work: impl FnOnce() -
 
 /// The app Open uses: the one chosen in Settings, or Terminal when that's Rex and Rex has gone.
 fn open_in(s: &State) -> OpenIn {
-    if s.rex.is_some() { s.open_in } else { OpenIn::Terminal }
+    if s.rex.is_some() {
+        s.open_in
+    } else {
+        OpenIn::Terminal
+    }
 }
 
 /// The selected sandbox, while it's listed.
 fn selected(s: &State) -> Option<&Sandbox> {
-    s.selected.as_deref().and_then(|name| rows(s).iter().find(|r| r.name == name))
+    s.selected
+        .as_deref()
+        .and_then(|name| rows(s).iter().find(|r| r.name == name))
 }
 
 /// Runs Pail.
@@ -243,54 +273,66 @@ fn app_with(backend: Backend) -> rune::App<State> {
         // Starting states for headless snapshots: `cargo run -- --snap out.png --scene ready`.
         scenes: scenes::SCENES,
         // `App::init` below builds the state, since it needs the app's handle.
-        ..AppSpec::new("Pail", (900.0, 600.0), || unreachable!("App::init builds the state"), view)
+        ..AppSpec::new(
+            "Pail",
+            (900.0, 600.0),
+            || unreachable!("App::init builds the state"),
+            view,
+        )
     };
     // Content runs under the title bar; the traffic lights sit in the sidebar's top-left corner.
-    let chrome = Chrome { full_size_content: true, traffic_lights: Some((16.0, 25.0)), drag_regions: true };
+    let chrome = Chrome {
+        full_size_content: true,
+        traffic_lights: Some((16.0, 25.0)),
+        drag_regions: true,
+    };
     let app = rune::App::new(spec).chrome(chrome);
     let (handle, ready) = (app.handle(), app.handle());
-    let app = app.init(move || {
-        let (prefs, rex) = ((backend.prefs)(), (backend.find_rex)());
-        let scheme = Scheme::saved(&prefs);
-        handle.set_color_scheme(scheme.native());
-        State {
-            sidebar: PaneState::new(SIDEBAR_DEFAULT).range(SIDEBAR_MIN, SIDEBAR_MAX),
-            selected: None,
-            cli: Cli::Checking,
-            inventory: Inventory::Loading,
-            checks: Seq::default(),
-            listings: Seq::default(),
-            listing: false,
-            focused: true,
-            next_poll: 0.0,
-            refresh_failed: None,
-            opening_until: None,
-            open_failed: None,
-            stopping: BTreeSet::new(),
-            stop_failed: None,
-            rex_sessions: BTreeMap::new(),
-            created: None,
-            scripts: session::scripts_dir(),
-            open_in: OpenIn::saved(&prefs, rex.is_some()),
-            prefs,
-            rex,
-            modal: Modal::None,
-            settings_page: Page::default(),
-            scheme,
-            openai: Account::Checking,
-            account_checks: Seq::default(),
-            key_entry: None,
-            account_busy: false,
-            account_error: None,
-            backend,
-            handle,
-            menu: Cell::new(None),
-            documents: (backend.documents)(),
-        }
-    })
-    // The first check starts once the window is up, so launch never waits on it.
-    .on_ready(move |_| ready.update(|s, _| start_check(s)))
-    .on_focus(focus_changed);
+    let app = app
+        .init(move || {
+            let (prefs, rex) = ((backend.prefs)(), (backend.find_rex)());
+            let scheme = Scheme::saved(&prefs);
+            handle.set_color_scheme(scheme.native());
+            State {
+                sidebar: PaneState::new(SIDEBAR_DEFAULT).range(SIDEBAR_MIN, SIDEBAR_MAX),
+                selected: None,
+                cli: Cli::Checking,
+                inventory: Inventory::Loading,
+                checks: Seq::default(),
+                listings: Seq::default(),
+                listing: false,
+                focused: true,
+                next_poll: 0.0,
+                refresh_failed: None,
+                opening_until: None,
+                open_failed: None,
+                stopping: BTreeSet::new(),
+                stop_failed: None,
+                rex_sessions: BTreeMap::new(),
+                created: None,
+                scripts: session::scripts_dir(),
+                open_in: OpenIn::saved(&prefs, rex.is_some()),
+                prefs,
+                rex,
+                modal: Modal::None,
+                settings_page: Page::default(),
+                scheme,
+                openai: Account::Checking,
+                account_checks: Seq::default(),
+                key_entry: None,
+                account_busy: false,
+                account_error: None,
+                backend,
+                handle,
+                menu: Cell::new(None),
+                documents: (backend.documents)(),
+            }
+        })
+        // The first check starts once the window is up, so launch never waits on it.
+        .on_ready(move |_| ready.update(|s, _| start_check(s)))
+        .on_focus(focus_changed);
     // Greyed out until the first frame brings them in line with the state.
-    menu::items(menu::Enabled::default()).into_iter().fold(app, rune::App::menu_item)
+    menu::items(menu::Enabled::default())
+        .into_iter()
+        .fold(app, rune::App::menu_item)
 }

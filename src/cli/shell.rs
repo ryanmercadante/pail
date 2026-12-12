@@ -4,8 +4,16 @@
 /// any single quote inside closed, escaped and reopened. A leading `~` would expand to a home
 /// folder, so it's quoted, and so is `=`, which could make a first word an assignment.
 pub fn quoted(arg: &str) -> String {
-    let plain = !arg.is_empty() && !arg.starts_with('~') && arg.chars().all(|c| c.is_ascii_alphanumeric() || "-_./:@%+,~".contains(c));
-    if plain { arg.to_owned() } else { format!("'{}'", arg.replace('\'', r"'\''")) }
+    let plain = !arg.is_empty()
+        && !arg.starts_with('~')
+        && arg
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_./:@%+,~".contains(c));
+    if plain {
+        arg.to_owned()
+    } else {
+        format!("'{}'", arg.replace('\'', r"'\''"))
+    }
 }
 
 #[cfg(test)]

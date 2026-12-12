@@ -26,7 +26,12 @@ pub(super) fn refresh(s: &mut State) {
 /// Looks for the CLI again without clearing what's showing; the answer lists again.
 pub(super) fn recheck(s: &mut State) {
     let (check, attempt) = (s.backend.check, s.checks.next());
-    if let Err(message) = in_background(s, "sbx version", move || (attempt, check()), |s, answer, _| checked(s, answer)) {
+    if let Err(message) = in_background(
+        s,
+        "sbx version",
+        move || (attempt, check()),
+        |s, answer, _| checked(s, answer),
+    ) {
         s.refresh_failed = Some(message);
     }
 }
@@ -40,13 +45,20 @@ pub(super) fn start_check(s: &mut State) {
     s.listings.next();
     s.listing = false;
     let (check, attempt) = (s.backend.check, s.checks.next());
-    if let Err(message) = in_background(s, "sbx version", move || (attempt, check()), |s, answer, _| checked(s, answer)) {
+    if let Err(message) = in_background(
+        s,
+        "sbx version",
+        move || (attempt, check()),
+        |s, answer, _| checked(s, answer),
+    ) {
         s.cli = Cli::Failed { message };
     }
 }
 
 pub(super) fn checked(s: &mut State, (attempt, cli): (Attempt, Cli)) {
-    if attempt != s.checks.current() { return }
+    if attempt != s.checks.current() {
+        return;
+    }
     s.cli = cli;
     start_list(s);
     start_account_check(s);
@@ -55,15 +67,26 @@ pub(super) fn checked(s: &mut State, (attempt, cli): (Attempt, Cli)) {
 /// Asks `sbx ls` for the sandboxes, once the CLI is ready. A list already showing stays up until
 /// the answer replaces it.
 pub(super) fn start_list(s: &mut State) {
-    let Cli::Ready { path, .. } = &s.cli else { return };
+    let Cli::Ready { path, .. } = &s.cli else {
+        return;
+    };
     let (list, path, attempt) = (s.backend.list, path.clone(), s.listings.next());
     if !matches!(s.inventory, Inventory::Loaded(_)) {
         s.inventory = Inventory::Loading;
     }
     s.listing = true;
-    let started = in_background(s, "sbx ls", move || (attempt, list(&path)), |s, answer, tx| {
-        if listed(s, answer) && let Some(name) = finish_create(s) { tx.scroll_into_view(name) }
-    });
+    let started = in_background(
+        s,
+        "sbx ls",
+        move || (attempt, list(&path)),
+        |s, answer, tx| {
+            if listed(s, answer)
+                && let Some(name) = finish_create(s)
+            {
+                tx.scroll_into_view(name)
+            }
+        },
+    );
     if let Err(message) = started {
         listed(s, (attempt, Err(message)));
         finish_create(s);
@@ -75,8 +98,13 @@ pub(super) fn start_list(s: &mut State) {
 /// isn't showing yet; one already up stays, with a note in the sidebar. Being signed out replaces
 /// it too, since none of its sandboxes can be used until signing in. False for an answer a newer
 /// listing has replaced, which is dropped.
-pub(super) fn listed(s: &mut State, (attempt, answer): (Attempt, Result<Vec<Sandbox>, String>)) -> bool {
-    if attempt != s.listings.current() { return false }
+pub(super) fn listed(
+    s: &mut State,
+    (attempt, answer): (Attempt, Result<Vec<Sandbox>, String>),
+) -> bool {
+    if attempt != s.listings.current() {
+        return false;
+    }
     s.listing = false;
     let first = !matches!(s.inventory, Inventory::Loaded(_));
     s.inventory = match answer {
@@ -100,14 +128,18 @@ pub(super) fn listed(s: &mut State, (attempt, answer): (Attempt, Result<Vec<Sand
 /// Sign In… on the signed-out card: `sbx login` in the terminal app. Coming back to the window
 /// checks again.
 pub(super) fn docker_sign_in(s: &mut State, tx: &mut Tx) {
-    let Cli::Ready { path, .. } = &s.cli else { return };
+    let Cli::Ready { path, .. } = &s.cli else {
+        return;
+    };
     let job = inventory::sign_in_job(path);
     launch(s, job, tx);
 }
 
 /// Run Diagnostics… on the card for a daemon that didn't start: `sbx diagnose` in the terminal app.
 pub(super) fn diagnose(s: &mut State, tx: &mut Tx) {
-    let Cli::Ready { path, .. } = &s.cli else { return };
+    let Cli::Ready { path, .. } = &s.cli else {
+        return;
+    };
     let job = inventory::diagnose_job(path);
     launch(s, job, tx);
 }
@@ -116,14 +148,23 @@ pub(super) fn diagnose(s: &mut State, tx: &mut Tx) {
 /// Terminal or by `sbx` itself (such as a new sandbox stopping) show up on their own.
 pub(super) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     let reopened = s.opening_until.is_some_and(|until| clock >= until);
-    if reopened { s.opening_until = None }
-    if !matches!(s.cli, Cli::Ready { .. }) { return reopened }
+    if reopened {
+        s.opening_until = None
+    }
+    if !matches!(s.cli, Cli::Ready { .. }) {
+        return reopened;
+    }
     let due = clock >= s.next_poll;
     if due {
         s.next_poll = clock + if s.focused { POLL_FRONT } else { POLL_BEHIND };
-        if !s.listing { start_list(s) }
+        if !s.listing {
+            start_list(s)
+        }
     }
-    tx.wake_after_key(POLL_WAKE, std::time::Duration::from_secs_f64(s.next_poll - clock));
+    tx.wake_after_key(
+        POLL_WAKE,
+        std::time::Duration::from_secs_f64(s.next_poll - clock),
+    );
     due || reopened
 }
 
@@ -135,6 +176,8 @@ pub(super) fn focus_changed(s: &mut State, focused: bool, tx: &mut Tx) {
         refresh(s);
         s.next_poll = tx.clock() + POLL_FRONT;
         // Back from signing in, say.
-        if s.settings_open() || !matches!(s.openai, Account::Stored(_)) { start_account_check(s) }
+        if s.settings_open() || !matches!(s.openai, Account::Stored(_)) {
+            start_account_check(s)
+        }
     }
 }

@@ -16,16 +16,25 @@ pub(super) struct Documents {
 impl Documents {
     /// The running app's.
     pub(super) fn find() -> Documents {
-        std::env::current_exe().map(|exe| Documents::beside(&exe)).unwrap_or_default()
+        std::env::current_exe()
+            .map(|exe| Documents::beside(&exe))
+            .unwrap_or_default()
     }
 
     /// The documents of the app whose binary is `exe`, at `Pail.app/Contents/MacOS/Pail`.
     pub(super) fn beside(exe: &Path) -> Documents {
-        let Some(resources) = exe.parent().and_then(Path::parent).map(|contents| contents.join("Resources")) else {
+        let Some(resources) = exe
+            .parent()
+            .and_then(Path::parent)
+            .map(|contents| contents.join("Resources"))
+        else {
             return Documents::default();
         };
         let found = |name: &str| Some(resources.join(name)).filter(|path| path.is_file());
-        Documents { license: found("LICENSE.txt"), notices: found("THIRD_PARTY_NOTICES.txt") }
+        Documents {
+            license: found("LICENSE.txt"),
+            notices: found("THIRD_PARTY_NOTICES.txt"),
+        }
     }
 }
 
@@ -69,7 +78,8 @@ pub(super) fn open_notices(s: &mut State, tx: &mut Tx) {
 
 fn open_document(path: Option<PathBuf>, tx: &mut Tx) {
     if let Some(path) = path
-        && let Err(e) = tx.open_path(&path) {
+        && let Err(e) = tx.open_path(&path)
+    {
         eprintln!("pail: couldn't open {}: {e:?}", path.display());
     }
 }
@@ -80,23 +90,42 @@ mod tests {
 
     #[test]
     fn finds_the_documents_the_app_carries() {
-        let app = std::env::temp_dir().join(format!("pail test {}-about/Pail.app/Contents", std::process::id()));
+        let app = std::env::temp_dir().join(format!(
+            "pail test {}-about/Pail.app/Contents",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&app);
         std::fs::create_dir_all(app.join("Resources")).unwrap();
         let exe = app.join("MacOS/Pail");
         assert_eq!(Documents::beside(&exe), Documents::default(), "none yet");
         std::fs::write(app.join("Resources/LICENSE.txt"), "MIT").unwrap();
-        assert_eq!(Documents::beside(&exe), Documents { license: Some(app.join("Resources/LICENSE.txt")), notices: None }, "the debug app's");
+        assert_eq!(
+            Documents::beside(&exe),
+            Documents {
+                license: Some(app.join("Resources/LICENSE.txt")),
+                notices: None
+            },
+            "the debug app's"
+        );
         std::fs::write(app.join("Resources/THIRD_PARTY_NOTICES.txt"), "…").unwrap();
-        assert_eq!(Documents::beside(&exe).notices, Some(app.join("Resources/THIRD_PARTY_NOTICES.txt")));
+        assert_eq!(
+            Documents::beside(&exe).notices,
+            Some(app.join("Resources/THIRD_PARTY_NOTICES.txt"))
+        );
         assert_eq!(Documents::beside(Path::new("/")), Documents::default());
         let _ = std::fs::remove_dir_all(app.parent().unwrap().parent().unwrap());
     }
 
     #[test]
     fn credits_name_the_sbx_in_use() {
-        let ready = Cli::Ready { path: "/opt/homebrew/bin/sbx".into(), version: "v0.56.0".into() };
-        assert_eq!(credits(&ready), "Using sbx v0.56.0 at /opt/homebrew/bin/sbx.\n\nThe license and third-party notices are in the Help menu.");
+        let ready = Cli::Ready {
+            path: "/opt/homebrew/bin/sbx".into(),
+            version: "v0.56.0".into(),
+        };
+        assert_eq!(
+            credits(&ready),
+            "Using sbx v0.56.0 at /opt/homebrew/bin/sbx.\n\nThe license and third-party notices are in the Help menu."
+        );
         assert!(credits(&Cli::Missing).starts_with("sbx isn't installed."));
     }
 }

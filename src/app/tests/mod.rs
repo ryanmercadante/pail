@@ -12,19 +12,25 @@ mod window;
 
 use super::*;
 use rune::{Env, Runtime};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::thread::ThreadId;
 use std::time::Duration;
 
 const LONG_NAME: &str = "codex-docker-sandboxes-desktop-manager-experiment";
 
-fn samples() -> Vec<Sandbox> { sandbox::samples() }
+fn samples() -> Vec<Sandbox> {
+    sandbox::samples()
+}
 
-fn list_samples(_: &Path) -> Result<Vec<Sandbox>, String> { Ok(samples()) }
+fn list_samples(_: &Path) -> Result<Vec<Sandbox>, String> {
+    Ok(samples())
+}
 
-fn create_ok(_: &Path, _: &str, _: &str, _: &Path) -> Result<(), String> { Ok(()) }
+fn create_ok(_: &Path, _: &str, _: &str, _: &Path) -> Result<(), String> {
+    Ok(())
+}
 
 /// The parts of a backend that never touch this Mac: no Rex, and settings kept in memory.
 fn offline() -> Backend {
@@ -44,7 +50,9 @@ fn offline() -> Backend {
     }
 }
 
-fn loaded(s: &State) -> bool { matches!(s.inventory, Inventory::Loaded(_)) }
+fn loaded(s: &State) -> bool {
+    matches!(s.inventory, Inventory::Loaded(_))
+}
 
 /// The app once `sbx ls` has listed the samples, through the same background calls as a launch.
 fn runtime(size: (f32, f32)) -> Runtime<State> {
@@ -56,11 +64,25 @@ fn runtime(size: (f32, f32)) -> Runtime<State> {
 
 /// The app just launched, with `check` standing in for finding the CLI and the samples listed.
 fn launch(size: (f32, f32), check: fn() -> Cli) -> Runtime<State> {
-    launch_with(size, Backend { check, list: list_samples, create: create_ok, ..offline() })
+    launch_with(
+        size,
+        Backend {
+            check,
+            list: list_samples,
+            create: create_ok,
+            ..offline()
+        },
+    )
 }
 
 fn launch_with(size: (f32, f32), backend: Backend) -> Runtime<State> {
-    let mut rt = app_with(backend).headless_runtime_with_on_ready(size, Env { system_dark: true, scale: 2.0 });
+    let mut rt = app_with(backend).headless_runtime_with_on_ready(
+        size,
+        Env {
+            system_dark: true,
+            scale: 2.0,
+        },
+    );
     rt.frame(0.0);
     rt
 }
@@ -74,7 +96,12 @@ fn wait_for(rt: &mut Runtime<State>, done: impl Fn(&Cli) -> bool) {
 fn wait_until(rt: &mut Runtime<State>, done: impl Fn(&State) -> bool) {
     let start = std::time::Instant::now();
     while !done(&rt.state) {
-        assert!(start.elapsed() < Duration::from_secs(5), "still {:?} with {:?}", rt.state.cli, rt.state.inventory);
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "still {:?} with {:?}",
+            rt.state.cli,
+            rt.state.inventory
+        );
         std::thread::sleep(Duration::from_millis(2));
         rt.frame(1.0 / 60.0);
     }
@@ -82,7 +109,9 @@ fn wait_until(rt: &mut Runtime<State>, done: impl Fn(&State) -> bool) {
 }
 
 fn settle(rt: &mut Runtime<State>) {
-    for _ in 0..90 { rt.frame(1.0 / 60.0); }
+    for _ in 0..90 {
+        rt.frame(1.0 / 60.0);
+    }
 }
 
 fn resize(rt: &mut Runtime<State>, size: (f32, f32)) {
@@ -90,19 +119,31 @@ fn resize(rt: &mut Runtime<State>, size: (f32, f32)) {
     settle(rt);
 }
 
-fn rect(rt: &Runtime<State>, key: &str) -> [f32; 4] { rt.presented(key).unwrap().0 }
+fn rect(rt: &Runtime<State>, key: &str) -> [f32; 4] {
+    rt.presented(key).unwrap().0
+}
 
 /// The first text drawn by an element whose keys end with `keys` (`"setup/title"`), ignoring
 /// the unkeyed elements between them, which Rune's paths list as `#0`, `#1`, ...
 fn text_of(rt: &Runtime<State>, keys: &str) -> Option<String> {
     let want: Vec<&str> = keys.split('/').collect();
-    rt.elements().into_iter()
-        .filter(|e| e.path.split('/').filter(|seg| !seg.starts_with('#')).collect::<Vec<_>>().ends_with(&want))
+    rt.elements()
+        .into_iter()
+        .filter(|e| {
+            e.path
+                .split('/')
+                .filter(|seg| !seg.starts_with('#'))
+                .collect::<Vec<_>>()
+                .ends_with(&want)
+        })
         .find_map(|e| e.text)
 }
 
 fn press(rt: &mut Runtime<State>, key: Key) {
-    rt.key(KeyEvent { key, mods: Mods::default() });
+    rt.key(KeyEvent {
+        key,
+        mods: Mods::default(),
+    });
     settle(rt);
 }
 
@@ -115,7 +156,11 @@ fn click(rt: &mut Runtime<State>, key: &str) {
 
 /// The card shows `sb`'s name, workspaces and agent.
 fn assert_shows(rt: &Runtime<State>, sb: &Sandbox) {
-    let workspaces = if sb.workspaces.is_empty() { "None".to_owned() } else { sb.workspaces.join("\n") };
+    let workspaces = if sb.workspaces.is_empty() {
+        "None".to_owned()
+    } else {
+        sb.workspaces.join("\n")
+    };
     assert_eq!(rt.state.selected.as_deref(), Some(sb.name.as_str()));
     assert_eq!(text_of(rt, "detail-name"), Some(sb.name.clone()));
     assert_eq!(text_of(rt, "detail-workspace/value"), Some(workspaces));
@@ -138,7 +183,10 @@ fn drag_divider(rt: &mut Runtime<State>, dx: f32) {
 fn assert_layout(rt: &Runtime<State>, (w, h): (f32, f32)) {
     let sidebar_w = rt.state.sidebar.width();
     let [x, y, cw, ch] = rect(rt, "main-pane");
-    assert!((x - sidebar_w).abs() < 0.5, "card starts at the sidebar's edge: {x} vs {sidebar_w}");
+    assert!(
+        (x - sidebar_w).abs() < 0.5,
+        "card starts at the sidebar's edge: {x} vs {sidebar_w}"
+    );
     assert_eq!(y, INSET, "card is inset from the top");
     assert_eq!(x + cw, w - INSET, "card is inset from the right");
     assert_eq!(y + ch, h - INSET, "card is inset from the bottom");
@@ -173,7 +221,11 @@ fn step_to(rt: &mut Runtime<State>, until: f64) {
 }
 
 fn status_of(s: &State, name: &str) -> Option<String> {
-    s.inventory.sandboxes().iter().find(|r| r.name == name).map(|r| r.status.clone())
+    s.inventory
+        .sandboxes()
+        .iter()
+        .find(|r| r.name == name)
+        .map(|r| r.status.clone())
 }
 
 /// Clicks New Sandbox: the form opens on its own, with no folder picker yet.
@@ -194,11 +246,19 @@ fn choose_in(rt: &mut Runtime<State>, folder: Option<&str>) {
 
 /// A sandbox `sbx create` made on `folder`, as `sbx ls` would then list it.
 fn made(name: &str, folder: &Path) -> Sandbox {
-    Sandbox { name: name.into(), status: "running".into(), agent: AGENT.into(), workspaces: vec![folder.display().to_string()], ..Sandbox::default() }
+    Sandbox {
+        name: name.into(),
+        status: "running".into(),
+        agent: AGENT.into(),
+        workspaces: vec![folder.display().to_string()],
+        ..Sandbox::default()
+    }
 }
 
 /// Return in the name field runs the same action as the Create button.
-fn create_from_menu_or_return(s: &mut State, tx: &mut Tx) { create(s, tx) }
+fn create_from_menu_or_return(s: &mut State, tx: &mut Tx) {
+    create(s, tx)
+}
 
 /// A fresh folder for Open in Terminal's scripts, named for `test`, with a space in it.
 fn scripts_dir(rt: &mut Runtime<State>, test: &str) -> PathBuf {
@@ -213,10 +273,16 @@ fn scripts_dir(rt: &mut Runtime<State>, test: &str) -> PathBuf {
 fn opened_paths(rt: &mut Runtime<State>) -> Vec<PathBuf> {
     let start = std::time::Instant::now();
     let mut paths = Vec::new();
-    while paths.is_empty() && rt.state.open_failed.is_none() && start.elapsed() < Duration::from_secs(2) {
+    while paths.is_empty()
+        && rt.state.open_failed.is_none()
+        && start.elapsed() < Duration::from_secs(2)
+    {
         std::thread::sleep(Duration::from_millis(2));
         rt.frame(1.0 / 60.0);
-        paths.extend(rt.take_path_requests().into_iter().map(|r| { assert_eq!(r.action, rune::PathAction::Open); r.path }));
+        paths.extend(rt.take_path_requests().into_iter().map(|r| {
+            assert_eq!(r.action, rune::PathAction::Open);
+            r.path
+        }));
     }
     settle(rt);
     paths.extend(rt.take_path_requests().into_iter().map(|r| r.path));
@@ -225,15 +291,35 @@ fn opened_paths(rt: &mut Runtime<State>) -> Vec<PathBuf> {
 
 /// The samples, with `stopped` listed as stopped.
 fn samples_with_stopped(stopped: &[String]) -> Vec<Sandbox> {
-    samples().into_iter()
-        .map(|sb| if stopped.contains(&sb.name) { Sandbox { status: "stopped".into(), ..sb } } else { sb })
+    samples()
+        .into_iter()
+        .map(|sb| {
+            if stopped.contains(&sb.name) {
+                Sandbox {
+                    status: "stopped".into(),
+                    ..sb
+                }
+            } else {
+                sb
+            }
+        })
         .collect()
 }
 
 /// The samples, with `running` listed as running.
 fn samples_with_running(running: &[&str]) -> Vec<Sandbox> {
-    samples().into_iter()
-        .map(|sb| if running.contains(&sb.name.as_str()) { Sandbox { status: "running".into(), ..sb } } else { sb })
+    samples()
+        .into_iter()
+        .map(|sb| {
+            if running.contains(&sb.name.as_str()) {
+                Sandbox {
+                    status: "running".into(),
+                    ..sb
+                }
+            } else {
+                sb
+            }
+        })
         .collect()
 }
 
@@ -247,9 +333,16 @@ fn ask_to_remove(rt: &mut Runtime<State>, name: &str) {
 
 /// Picks `label` in Settings' Open sessions in control.
 fn choose_open_in(rt: &mut Runtime<State>, label: &str) {
-    let [x, y, w, h] = rt.elements().into_iter()
-        .find(|e| e.path.contains("/settings-open-in/") && e.role == "radio" && e.label.as_deref() == Some(label))
-        .unwrap_or_else(|| panic!("no {label} choice")).rect;
+    let [x, y, w, h] = rt
+        .elements()
+        .into_iter()
+        .find(|e| {
+            e.path.contains("/settings-open-in/")
+                && e.role == "radio"
+                && e.label.as_deref() == Some(label)
+        })
+        .unwrap_or_else(|| panic!("no {label} choice"))
+        .rect;
     rt.pointer_down(x + w / 2.0, y + h / 2.0);
     rt.pointer_up(x + w / 2.0, y + h / 2.0);
     settle(rt);
@@ -266,9 +359,16 @@ fn open_settings_checked(rt: &mut Runtime<State>) {
 
 /// Presses `label`'s card on Settings' Appearance page.
 fn click_scheme(rt: &mut Runtime<State>, label: &str) {
-    let [x, y, w, h] = rt.elements().into_iter()
-        .find(|e| e.path.contains("/settings-schemes/") && e.role == "radio" && e.label.as_deref() == Some(label))
-        .unwrap_or_else(|| panic!("no {label} card")).rect;
+    let [x, y, w, h] = rt
+        .elements()
+        .into_iter()
+        .find(|e| {
+            e.path.contains("/settings-schemes/")
+                && e.role == "radio"
+                && e.label.as_deref() == Some(label)
+        })
+        .unwrap_or_else(|| panic!("no {label} card"))
+        .rect;
     rt.pointer_down(x + w / 2.0, y + h / 2.0);
     rt.pointer_up(x + w / 2.0, y + h / 2.0);
     settle(rt);

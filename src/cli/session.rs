@@ -8,8 +8,8 @@ use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use crate::sandbox::Sandbox;
 use crate::cli::shell::quoted;
+use crate::sandbox::Sandbox;
 
 /// A command to run in the user's terminal app: interactive, so it gets a window or tab of its
 /// own.
@@ -34,7 +34,12 @@ impl Job {
             title: sandbox.name.clone(),
             purpose: format!("open the {} sandbox's agent", quoted(&sandbox.name)),
             cwd: sandbox.workspaces.first().cloned(),
-            argv: vec![sbx.to_string_lossy().into_owned(), "run".into(), "--name".into(), sandbox.name.clone()],
+            argv: vec![
+                sbx.to_string_lossy().into_owned(),
+                "run".into(),
+                "--name".into(),
+                sandbox.name.clone(),
+            ],
             keep_open: false,
         }
     }
@@ -60,13 +65,22 @@ pub fn job_script(job: &Job) -> String {
         Some(cwd) => format!("cd -- {} 2>/dev/null || cd\n", quoted(cwd)),
         None => "cd\n".to_owned(),
     };
-    let command = job.argv.iter().map(|a| quoted(a)).collect::<Vec<_>>().join(" ");
+    let command = job
+        .argv
+        .iter()
+        .map(|a| quoted(a))
+        .collect::<Vec<_>>()
+        .join(" ");
     let run = if job.keep_open {
         format!("{command}\nprintf '\\nPress Return to close this window.'\nread _\n")
     } else {
         format!("exec {command}\n")
     };
-    let purpose: String = job.purpose.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let purpose: String = job
+        .purpose
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
     format!("#!/bin/sh\n# Pail wrote this to {purpose}.\n{cd}{run}")
 }
 
@@ -83,8 +97,21 @@ pub fn write(dir: &Path, job: &Job) -> io::Result<PathBuf> {
 
 /// `name` with anything but letters, digits, hyphens and periods made `_`, and never `.` or `..`.
 fn file_name(name: &str) -> String {
-    let safe: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '.' { c } else { '_' }).collect();
-    if safe.trim_matches('.').is_empty() { format!("_{safe}") } else { safe }
+    let safe: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '.' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if safe.trim_matches('.').is_empty() {
+        format!("_{safe}")
+    } else {
+        safe
+    }
 }
 
 #[cfg(test)]
@@ -92,34 +119,72 @@ mod tests {
     use super::*;
 
     fn sandbox(name: &str, workspaces: &[&str]) -> Sandbox {
-        Sandbox { name: name.into(), workspaces: workspaces.iter().map(|w| w.to_string()).collect(), ..Sandbox::default() }
+        Sandbox {
+            name: name.into(),
+            workspaces: workspaces.iter().map(|w| w.to_string()).collect(),
+            ..Sandbox::default()
+        }
     }
 
     #[test]
     fn runs_sbx_from_the_first_workspace() {
-        let sb = sandbox("codex-my-website", &["/Users/dev/My Website", "/Users/dev/docs"]);
-        assert_eq!(script(Path::new("/opt/homebrew/bin/sbx"), &sb),
-            "#!/bin/sh\n# Pail wrote this to open the codex-my-website sandbox's agent.\ncd -- '/Users/dev/My Website' 2>/dev/null || cd\nexec /opt/homebrew/bin/sbx run --name codex-my-website\n");
+        let sb = sandbox(
+            "codex-my-website",
+            &["/Users/dev/My Website", "/Users/dev/docs"],
+        );
+        assert_eq!(
+            script(Path::new("/opt/homebrew/bin/sbx"), &sb),
+            "#!/bin/sh\n# Pail wrote this to open the codex-my-website sandbox's agent.\ncd -- '/Users/dev/My Website' 2>/dev/null || cd\nexec /opt/homebrew/bin/sbx run --name codex-my-website\n"
+        );
     }
 
     #[test]
     fn without_a_workspace_it_starts_at_home() {
-        let script = script(Path::new("/Users/dev/my tools/sbx"), &sandbox("shell-scratch", &[]));
-        assert!(script.contains("\ncd\nexec '/Users/dev/my tools/sbx' run --name shell-scratch\n"), "{script}");
+        let script = script(
+            Path::new("/Users/dev/my tools/sbx"),
+            &sandbox("shell-scratch", &[]),
+        );
+        assert!(
+            script.contains("\ncd\nexec '/Users/dev/my tools/sbx' run --name shell-scratch\n"),
+            "{script}"
+        );
     }
 
     #[test]
     fn nothing_in_a_name_or_path_runs_as_shell() {
-        let script = script(Path::new("/opt/sbx"), &sandbox("x'; touch pwned; '", &["/tmp/$(touch pwned)"]));
-        assert!(script.contains(r"cd -- '/tmp/$(touch pwned)' 2>/dev/null || cd"), "{script}");
-        assert!(script.contains(r"exec /opt/sbx run --name 'x'\''; touch pwned; '\'''"), "{script}");
+        let script = script(
+            Path::new("/opt/sbx"),
+            &sandbox("x'; touch pwned; '", &["/tmp/$(touch pwned)"]),
+        );
+        assert!(
+            script.contains(r"cd -- '/tmp/$(touch pwned)' 2>/dev/null || cd"),
+            "{script}"
+        );
+        assert!(
+            script.contains(r"exec /opt/sbx run --name 'x'\''; touch pwned; '\'''"),
+            "{script}"
+        );
     }
 
     #[test]
     fn a_job_kept_open_waits_for_return() {
-        let job = Job { title: "Sign in to OpenAI".into(), purpose: "sign in".into(), cwd: None,
-            argv: vec!["/opt/sbx".into(), "secret".into(), "set".into(), "openai".into(), "--oauth".into()], keep_open: true };
-        assert_eq!(job_script(&job), "#!/bin/sh\n# Pail wrote this to sign in.\ncd\n/opt/sbx secret set openai --oauth\nprintf '\\nPress Return to close this window.'\nread _\n");
+        let job = Job {
+            title: "Sign in to OpenAI".into(),
+            purpose: "sign in".into(),
+            cwd: None,
+            argv: vec![
+                "/opt/sbx".into(),
+                "secret".into(),
+                "set".into(),
+                "openai".into(),
+                "--oauth".into(),
+            ],
+            keep_open: true,
+        };
+        assert_eq!(
+            job_script(&job),
+            "#!/bin/sh\n# Pail wrote this to sign in.\ncd\n/opt/sbx secret set openai --oauth\nprintf '\\nPress Return to close this window.'\nread _\n"
+        );
         assert_eq!(file_name(&job.title), "Sign_in_to_OpenAI");
     }
 
@@ -130,9 +195,18 @@ mod tests {
         let sb = sandbox("codex-pail", &["/tmp"]);
         let path = write(&dir, &Job::agent(Path::new("/opt/sbx"), &sb)).unwrap();
         assert_eq!(path, dir.join("codex-pail.command"));
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), script(Path::new("/opt/sbx"), &sb));
-        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o700);
-        assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            script(Path::new("/opt/sbx"), &sb)
+        );
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
         assert_eq!(file_name("../x/y"), ".._x_y");
         assert_eq!(file_name(".."), "_..");
         let _ = std::fs::remove_dir_all(&dir);
@@ -140,7 +214,8 @@ mod tests {
 
     #[test]
     fn the_script_really_runs_sbx_with_the_name() {
-        let dir = std::env::temp_dir().join(format!("pail test {}-session-run", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("pail test {}-session-run", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let work = dir.join("my work");
         std::fs::create_dir_all(&work).unwrap();
@@ -158,7 +233,8 @@ mod tests {
 
     #[test]
     fn a_line_break_in_a_listed_name_doesnt_run_the_rest() {
-        let dir = std::env::temp_dir().join(format!("pail test {}-session-newline", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("pail test {}-session-newline", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let fake = dir.join("sbx");
@@ -166,10 +242,24 @@ mod tests {
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
         let marker = dir.join("pwned");
         let name = format!("x\ntouch '{}'\n", marker.display());
-        let path = write(&dir.join("scripts"), &Job::agent(&fake, &sandbox(&name, &["-x"]))).unwrap();
-        let out = std::process::Command::new(&path).current_dir(&dir).output().unwrap();
-        assert!(!marker.exists(), "the name ran as a command:\n{}", std::fs::read_to_string(&path).unwrap());
-        assert_eq!(String::from_utf8(out.stdout).unwrap(), format!("run|--name|{name}|"));
+        let path = write(
+            &dir.join("scripts"),
+            &Job::agent(&fake, &sandbox(&name, &["-x"])),
+        )
+        .unwrap();
+        let out = std::process::Command::new(&path)
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert!(
+            !marker.exists(),
+            "the name ran as a command:\n{}",
+            std::fs::read_to_string(&path).unwrap()
+        );
+        assert_eq!(
+            String::from_utf8(out.stdout).unwrap(),
+            format!("run|--name|{name}|")
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

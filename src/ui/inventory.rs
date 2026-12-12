@@ -7,8 +7,8 @@ use rune::{El, Tx, col, row, text};
 use rune_kit::{Button, Kit};
 
 use crate::cli::session::Job;
-use crate::ui::notice;
 use crate::sandbox::Sandbox;
+use crate::ui::notice;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Inventory {
@@ -94,31 +94,84 @@ pub struct Actions<S> {
 
 /// The card for an inventory with nothing to select.
 pub fn view<S: 'static>(inventory: &Inventory, k: &Kit, actions: Actions<S>) -> El {
-    let retry = |label: &str| Button::new(label).on_press_tx(actions.reload).build(k).key("inventory-reload");
+    let retry = |label: &str| {
+        Button::new(label)
+            .on_press_tx(actions.reload)
+            .build(k)
+            .key("inventory-reload")
+    };
     let launches = |button: Button, key: &str| {
-        let button = if actions.opening { button.disabled(true) } else { button };
-        col().gap(10.0)
-            .child(row().gap(8.0).center_y().child(button.build(k).key(key)).child(retry("Retry")))
+        let button = if actions.opening {
+            button.disabled(true)
+        } else {
+            button
+        };
+        col()
+            .gap(10.0)
+            .child(
+                row()
+                    .gap(8.0)
+                    .center_y()
+                    .child(button.build(k).key(key))
+                    .child(retry("Retry")),
+            )
             .children(actions.error.clone().map(|message| {
-                text(message).key("inventory-open-error").font(k.ty.small).color(k.c.danger.fg).selectable(true).wrap()
+                text(message)
+                    .key("inventory-open-error")
+                    .font(k.ty.small)
+                    .color(k.c.danger.fg)
+                    .selectable(true)
+                    .wrap()
             }))
     };
     match inventory {
         Inventory::Loading => notice::loading(k, "inventory", "Loading sandboxes…"),
-        Inventory::Loaded(_) => notice::message(k, "inventory", "No sandboxes yet",
+        Inventory::Loaded(_) => notice::message(
+            k,
+            "inventory",
+            "No sandboxes yet",
             "Sandboxes you create with sbx in Terminal appear in this list.",
-            None, retry("Check again")),
+            None,
+            retry("Check again"),
+        ),
         Inventory::Failed(message) => match trouble(message) {
-            Trouble::SignedOut => notice::message(k, "inventory", SIGN_IN_TITLE,
-                &format!("Docker Sandboxes needs a Docker account. Sign in from {}, then come back: Pail checks again when its window comes to the front.", actions.app),
+            Trouble::SignedOut => notice::message(
+                k,
+                "inventory",
+                SIGN_IN_TITLE,
+                &format!(
+                    "Docker Sandboxes needs a Docker account. Sign in from {}, then come back: Pail checks again when its window comes to the front.",
+                    actions.app
+                ),
                 None,
-                launches(Button::new("Sign In…").help(format!("Runs sbx login in {}", actions.app)).on_press_tx(actions.sign_in), "inventory-sign-in")),
-            Trouble::Daemon => notice::message(k, "inventory", "Docker Sandboxes didn't start",
+                launches(
+                    Button::new("Sign In…")
+                        .help(format!("Runs sbx login in {}", actions.app))
+                        .on_press_tx(actions.sign_in),
+                    "inventory-sign-in",
+                ),
+            ),
+            Trouble::Daemon => notice::message(
+                k,
+                "inventory",
+                "Docker Sandboxes didn't start",
                 "sbx starts its background service when Pail asks for your sandboxes, and this time it didn't start. Retry, or run sbx's diagnostics to see why:",
                 Some(message),
-                launches(Button::new("Run Diagnostics…").help(format!("Runs sbx diagnose in {}", actions.app)).on_press_tx(actions.diagnose), "inventory-diagnose")),
-            Trouble::Other => notice::message(k, "inventory", "Couldn't list sandboxes",
-                "Asking sbx for your sandboxes failed:", Some(message), retry("Retry")),
+                launches(
+                    Button::new("Run Diagnostics…")
+                        .help(format!("Runs sbx diagnose in {}", actions.app))
+                        .on_press_tx(actions.diagnose),
+                    "inventory-diagnose",
+                ),
+            ),
+            Trouble::Other => notice::message(
+                k,
+                "inventory",
+                "Couldn't list sandboxes",
+                "Asking sbx for your sandboxes failed:",
+                Some(message),
+                retry("Retry"),
+            ),
         },
     }
 }
@@ -130,7 +183,10 @@ mod tests {
     #[test]
     fn tells_why_a_listing_failed() {
         // As v0.55.0 says it, signed out.
-        assert_eq!(trouble("error: not signed in to Docker\n  try: sbx login"), Trouble::SignedOut);
+        assert_eq!(
+            trouble("error: not signed in to Docker\n  try: sbx login"),
+            Trouble::SignedOut
+        );
         for daemon in [
             "error: start daemon: the startup deadline passed before the daemon could be started",
             "error: daemon failed to start properly within 30s",
@@ -138,7 +194,10 @@ mod tests {
         ] {
             assert_eq!(trouble(daemon), Trouble::Daemon, "{daemon}");
         }
-        assert_eq!(trouble("sbx ls didn't finish within 15 seconds."), Trouble::Other);
+        assert_eq!(
+            trouble("sbx ls didn't finish within 15 seconds."),
+            Trouble::Other
+        );
     }
 
     #[test]

@@ -40,23 +40,45 @@ const HOMEBREW_BINS: &[&str] = &["/opt/homebrew/bin", "/usr/local/bin"];
 pub enum Cli {
     Checking,
     /// `sbx version` answered.
-    Ready { path: PathBuf, version: String },
+    Ready {
+        path: PathBuf,
+        version: String,
+    },
     /// No `sbx` on `PATH`, in Homebrew's folders, or at `PAIL_SBX`.
     Missing,
     /// Found, but `sbx version` failed or answered with something Pail doesn't understand.
-    Failed { message: String },
+    Failed {
+        message: String,
+    },
 }
 
 /// Finds `sbx` and asks it for its version.
 pub fn check() -> Cli {
-    check_with(std::env::var_os(OVERRIDE), std::env::var_os("PATH").as_deref(), HOMEBREW_BINS, TIMEOUT)
+    check_with(
+        std::env::var_os(OVERRIDE),
+        std::env::var_os("PATH").as_deref(),
+        HOMEBREW_BINS,
+        TIMEOUT,
+    )
 }
 
 /// [`check`] with the environment and the fallback folders passed in.
-fn check_with(over: Option<OsString>, path: Option<&OsStr>, extra: &[&str], timeout: Duration) -> Cli {
+fn check_with(
+    over: Option<OsString>,
+    path: Option<&OsStr>,
+    extra: &[&str],
+    timeout: Duration,
+) -> Cli {
     let found = match over.map(PathBuf::from) {
         // A bare name would be checked in the working folder but run from `PATH`.
-        Some(p) if !p.is_absolute() => return Cli::Failed { message: format!("{OVERRIDE} must be an absolute path, not \"{}\".", p.display()) },
+        Some(p) if !p.is_absolute() => {
+            return Cli::Failed {
+                message: format!(
+                    "{OVERRIDE} must be an absolute path, not \"{}\".",
+                    p.display()
+                ),
+            };
+        }
         Some(p) => Some(p).filter(|p| is_executable(p)),
         None => find(path, extra),
     };
@@ -69,8 +91,13 @@ fn check_with(over: Option<OsString>, path: Option<&OsStr>, extra: &[&str], time
 /// The first executable `sbx` in `path`'s folders, then in `extra`. Relative folders in `path`
 /// are skipped: they'd resolve against wherever Pail happened to start.
 fn find(path: Option<&OsStr>, extra: &[&str]) -> Option<PathBuf> {
-    let dirs = path.into_iter().flat_map(std::env::split_paths).filter(|d| d.is_absolute());
-    dirs.chain(extra.iter().map(PathBuf::from)).map(|d| d.join("sbx")).find(|p| is_executable(p))
+    let dirs = path
+        .into_iter()
+        .flat_map(std::env::split_paths)
+        .filter(|d| d.is_absolute());
+    dirs.chain(extra.iter().map(PathBuf::from))
+        .map(|d| d.join("sbx"))
+        .find(|p| is_executable(p))
 }
 
 fn is_executable(path: &Path) -> bool {
@@ -80,12 +107,22 @@ fn is_executable(path: &Path) -> bool {
 fn version(path: PathBuf, timeout: Duration) -> Cli {
     let out = match run(&path, &["version", "--json"], timeout) {
         Ok(out) if out.status.success() => out,
-        Ok(out) => return Cli::Failed { message: failure(&out) },
-        Err(e) => return Cli::Failed { message: not_run(&path, e) },
+        Ok(out) => {
+            return Cli::Failed {
+                message: failure(&out),
+            };
+        }
+        Err(e) => {
+            return Cli::Failed {
+                message: not_run(&path, e),
+            };
+        }
     };
     match parse_version(&out.stdout) {
         Some(version) => Cli::Ready { path, version },
-        None => Cli::Failed { message: not_understood("sbx version --json", &out.stdout, None) },
+        None => Cli::Failed {
+            message: not_understood("sbx version --json", &out.stdout, None),
+        },
     }
 }
 
@@ -106,7 +143,9 @@ fn list_with(sbx: &Path, timeout: Duration) -> Result<Vec<Sandbox>, String> {
 /// A bare JSON array (since `sbx` v0.48.0). Docker doesn't say what an empty inventory prints, so
 /// `[]`, `null` and no output at all each read as none.
 fn parse_list(json: &[u8]) -> serde_json::Result<Vec<Sandbox>> {
-    if json.trim_ascii().is_empty() { return Ok(Vec::new()) }
+    if json.trim_ascii().is_empty() {
+        return Ok(Vec::new());
+    }
     Ok(serde_json::from_slice::<Option<Vec<Sandbox>>>(json)?.unwrap_or_default())
 }
 
@@ -115,8 +154,21 @@ pub fn create(sbx: &Path, name: &str, agent: &str, folder: &Path) -> Result<(), 
     create_with(sbx, name, agent, folder, CREATE_TIMEOUT)
 }
 
-fn create_with(sbx: &Path, name: &str, agent: &str, folder: &Path, timeout: Duration) -> Result<(), String> {
-    let args: [&OsStr; 6] = ["create".as_ref(), "--no-progress".as_ref(), "--name".as_ref(), name.as_ref(), agent.as_ref(), folder.as_ref()];
+fn create_with(
+    sbx: &Path,
+    name: &str,
+    agent: &str,
+    folder: &Path,
+    timeout: Duration,
+) -> Result<(), String> {
+    let args: [&OsStr; 6] = [
+        "create".as_ref(),
+        "--no-progress".as_ref(),
+        "--name".as_ref(),
+        name.as_ref(),
+        agent.as_ref(),
+        folder.as_ref(),
+    ];
     match run(sbx, &args, timeout) {
         Ok(out) if out.status.success() => Ok(()),
         Ok(out) => Err(from_the_error(failure(&out))),
@@ -173,21 +225,41 @@ pub fn openai_account(sbx: &Path) -> Result<Option<String>, String> {
 
 fn openai_account_with(sbx: &Path, timeout: Duration) -> Result<Option<String>, String> {
     #[derive(serde::Deserialize)]
-    struct Listed { #[serde(default)] secrets: Vec<Secret> }
+    struct Listed {
+        #[serde(default)]
+        secrets: Vec<Secret>,
+    }
     #[derive(serde::Deserialize)]
     struct Secret {
-        #[serde(default)] name: String,
-        #[serde(rename = "type", default)] kind: String,
-        #[serde(default)] secret: String,
+        #[serde(default)]
+        name: String,
+        #[serde(rename = "type", default)]
+        kind: String,
+        #[serde(default)]
+        secret: String,
     }
-    let out = match run(sbx, &["secret", "ls", "--global", "--service", "openai", "--json"], timeout) {
+    let out = match run(
+        sbx,
+        &["secret", "ls", "--global", "--service", "openai", "--json"],
+        timeout,
+    ) {
         Ok(out) if out.status.success() => out,
         Ok(out) => return Err(failure(&out)),
         Err(e) => return Err(not_run(sbx, e)),
     };
-    let listed: Listed = serde_json::from_slice(&out.stdout).map_err(|e| not_understood("sbx secret ls --json", &out.stdout, Some(e)))?;
-    Ok(listed.secrets.into_iter().find(|s| s.name == "openai")
-        .map(|s| if s.secret.to_ascii_lowercase().contains("oauth") { "oauth".into() } else { s.kind }))
+    let listed: Listed = serde_json::from_slice(&out.stdout)
+        .map_err(|e| not_understood("sbx secret ls --json", &out.stdout, Some(e)))?;
+    Ok(listed
+        .secrets
+        .into_iter()
+        .find(|s| s.name == "openai")
+        .map(|s| {
+            if s.secret.to_ascii_lowercase().contains("oauth") {
+                "oauth".into()
+            } else {
+                s.kind
+            }
+        }))
 }
 
 /// Saves `key` as the OpenAI API key for every sandbox, replacing any account already there. The
@@ -198,16 +270,32 @@ pub fn save_openai_key(sbx: &Path, key: &str) -> Result<(), String> {
 }
 
 /// What a failed save says, in place of what sbx printed, which could repeat the key.
-pub const KEY_NOT_SAVED: &str = "sbx didn't save the key. Check that it's an OpenAI API key, then try again.";
+pub const KEY_NOT_SAVED: &str =
+    "sbx didn't save the key. Check that it's an OpenAI API key, then try again.";
 
 fn save_openai_key_with(sbx: &Path, key: &str, timeout: Duration) -> Result<(), String> {
-    let args: [&OsStr; 5] = ["--no-input".as_ref(), "secret".as_ref(), "set".as_ref(), "openai".as_ref(), "--force".as_ref()];
-    match process::output_with(sbx, &args, Some(Zeroizing::new(key.as_bytes().to_vec())), timeout) {
+    let args: [&OsStr; 5] = [
+        "--no-input".as_ref(),
+        "secret".as_ref(),
+        "set".as_ref(),
+        "openai".as_ref(),
+        "--force".as_ref(),
+    ];
+    match process::output_with(
+        sbx,
+        &args,
+        Some(Zeroizing::new(key.as_bytes().to_vec())),
+        timeout,
+    ) {
         Ok(mut out) => {
             // Whatever sbx printed is wiped unread.
             out.stdout.zeroize();
             out.stderr.zeroize();
-            if out.status.success() { Ok(()) } else { Err(format!("{KEY_NOT_SAVED} ({})", out.status)) }
+            if out.status.success() {
+                Ok(())
+            } else {
+                Err(format!("{KEY_NOT_SAVED} ({})", out.status))
+            }
         }
         Err(e) => Err(not_run(sbx, e)),
     }
@@ -222,16 +310,20 @@ pub fn remove_openai_account(sbx: &Path) -> Result<(), String> {
     }
 }
 
-
 fn not_understood(command: &str, stdout: &[u8], why: Option<serde_json::Error>) -> String {
     let why = why.map(|e| format!(" ({e})")).unwrap_or_default();
-    last_lines(format!("`{command}` printed something Pail doesn't understand{why}:\n{}", String::from_utf8_lossy(stdout).trim()))
+    last_lines(format!(
+        "`{command}` printed something Pail doesn't understand{why}:\n{}",
+        String::from_utf8_lossy(stdout).trim()
+    ))
 }
 
 /// Runs `sbx` through [`process::output`], with `--no-input` so a command that would prompt fails
 /// instead.
 fn run<A: AsRef<OsStr>>(sbx: &Path, args: &[A], timeout: Duration) -> io::Result<Output> {
-    let args: Vec<&OsStr> = std::iter::once("--no-input".as_ref()).chain(args.iter().map(AsRef::as_ref)).collect();
+    let args: Vec<&OsStr> = std::iter::once("--no-input".as_ref())
+        .chain(args.iter().map(AsRef::as_ref))
+        .collect();
     process::output(sbx, &args, timeout)
 }
 
@@ -242,18 +334,24 @@ fn failure(out: &Output) -> String {
 /// `{"client": {"version": "v0.55.0", ...}, "server": {...}}` gives `v0.55.0`.
 fn parse_version(json: &[u8]) -> Option<String> {
     #[derive(serde::Deserialize)]
-    struct Version { client: Client }
+    struct Version {
+        client: Client,
+    }
     #[derive(serde::Deserialize)]
-    struct Client { version: String }
-    serde_json::from_slice::<Version>(json).ok().map(|v| v.client.version)
+    struct Client {
+        version: String,
+    }
+    serde_json::from_slice::<Version>(json)
+        .ok()
+        .map(|v| v.client.version)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::cli::process::FAILURE_LINES;
-    use std::time::Instant;
     use std::ffi::OsString;
+    use std::time::Instant;
 
     /// A fresh folder whose name has a space in it, removed when dropped.
     struct Dir(PathBuf);
@@ -276,28 +374,43 @@ mod tests {
             path
         }
 
-        fn sub(&self, sub: &str) -> String { self.0.join(sub).to_str().unwrap().to_owned() }
+        fn sub(&self, sub: &str) -> String {
+            self.0.join(sub).to_str().unwrap().to_owned()
+        }
     }
 
     impl Drop for Dir {
-        fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
     }
 
-    fn joined(dirs: &[&str]) -> OsString { std::env::join_paths(dirs).unwrap() }
+    fn joined(dirs: &[&str]) -> OsString {
+        std::env::join_paths(dirs).unwrap()
+    }
 
     #[test]
     fn finds_sbx_on_path_before_homebrew() {
         let d = Dir::new("path-first");
         let on_path = d.file("path", "sbx", "", 0o755);
         d.file("brew", "sbx", "", 0o755);
-        assert_eq!(find(Some(&joined(&[&d.sub("path")])), &[&d.sub("brew")]), Some(on_path));
+        assert_eq!(
+            find(Some(&joined(&[&d.sub("path")])), &[&d.sub("brew")]),
+            Some(on_path)
+        );
     }
 
     #[test]
     fn falls_back_to_homebrew_with_launchds_path() {
         let d = Dir::new("fallback");
         let brew = d.file("brew", "sbx", "", 0o755);
-        assert_eq!(find(Some(OsStr::new("/usr/bin:/bin:/usr/sbin:/sbin")), &[&d.sub("brew")]), Some(brew.clone()));
+        assert_eq!(
+            find(
+                Some(OsStr::new("/usr/bin:/bin:/usr/sbin:/sbin")),
+                &[&d.sub("brew")]
+            ),
+            Some(brew.clone())
+        );
         assert_eq!(find(None, &[&d.sub("brew")]), Some(brew));
     }
 
@@ -306,7 +419,10 @@ mod tests {
         let d = Dir::new("skips");
         d.file("plain", "sbx", "", 0o644);
         std::fs::create_dir_all(d.0.join("folder/sbx")).unwrap();
-        assert_eq!(find(Some(&joined(&[&d.sub("plain"), &d.sub("folder")])), &[]), None);
+        assert_eq!(
+            find(Some(&joined(&[&d.sub("plain"), &d.sub("folder")])), &[]),
+            None
+        );
     }
 
     #[test]
@@ -317,7 +433,10 @@ mod tests {
         let cwd = std::env::current_dir().unwrap();
         let up = "../".repeat(cwd.components().count() - 1);
         let relative = format!("{up}{}", d.sub("rel").trim_start_matches('/'));
-        assert!(is_executable(&Path::new(&relative).join("sbx")), "the relative folder does hold an sbx");
+        assert!(
+            is_executable(&Path::new(&relative).join("sbx")),
+            "the relative folder does hold an sbx"
+        );
         assert_eq!(find(Some(&joined(&[&relative])), &[]), None);
     }
 
@@ -326,34 +445,67 @@ mod tests {
         let d = Dir::new("version");
         // Fails unless the arguments arrive separately and unchanged.
         let sbx = d.file("bin dir", "sbx", "#!/bin/sh\n[ \"$1\" = --no-input ] && [ \"$2\" = version ] && [ \"$3\" = --json ] && [ $# -eq 3 ] || exit 3\necho '{\"client\":{\"version\":\"v9.9.9\"},\"server\":{\"state\":\"running\"}}'\n", 0o755);
-        assert_eq!(version(sbx.clone(), TIMEOUT), Cli::Ready { path: sbx, version: "v9.9.9".into() });
+        assert_eq!(
+            version(sbx.clone(), TIMEOUT),
+            Cli::Ready {
+                path: sbx,
+                version: "v9.9.9".into()
+            }
+        );
     }
 
     #[test]
     fn a_failing_cli_reports_what_it_said() {
         let d = Dir::new("fails");
-        let sbx = d.file("bin", "sbx", "#!/bin/sh\necho 'daemon not running' >&2\nexit 1\n", 0o755);
-        assert_eq!(version(sbx, TIMEOUT), Cli::Failed { message: "daemon not running".into() });
+        let sbx = d.file(
+            "bin",
+            "sbx",
+            "#!/bin/sh\necho 'daemon not running' >&2\nexit 1\n",
+            0o755,
+        );
+        assert_eq!(
+            version(sbx, TIMEOUT),
+            Cli::Failed {
+                message: "daemon not running".into()
+            }
+        );
         let quiet = d.file("quiet", "sbx", "#!/bin/sh\nexit 2\n", 0o755);
-        assert_eq!(version(quiet, TIMEOUT), Cli::Failed { message: "sbx exit status: 2".into() });
+        assert_eq!(
+            version(quiet, TIMEOUT),
+            Cli::Failed {
+                message: "sbx exit status: 2".into()
+            }
+        );
     }
 
     #[test]
     fn unexpected_output_fails_with_what_was_printed() {
         let d = Dir::new("garbled");
         let sbx = d.file("bin", "sbx", "#!/bin/sh\necho 'sbx version v1'\n", 0o755);
-        let Cli::Failed { message } = version(sbx, TIMEOUT) else { panic!("expected a failure") };
+        let Cli::Failed { message } = version(sbx, TIMEOUT) else {
+            panic!("expected a failure")
+        };
         assert!(message.ends_with("sbx version v1"), "{message}");
     }
 
     #[test]
     fn a_long_failure_keeps_only_its_last_lines() {
         let d = Dir::new("long");
-        let sbx = d.file("bin", "sbx", "#!/bin/sh\nfor i in $(seq 1 40); do echo \"line $i\" >&2; done\nexit 1\n", 0o755);
-        let Cli::Failed { message } = version(sbx, TIMEOUT) else { panic!("expected a failure") };
+        let sbx = d.file(
+            "bin",
+            "sbx",
+            "#!/bin/sh\nfor i in $(seq 1 40); do echo \"line $i\" >&2; done\nexit 1\n",
+            0o755,
+        );
+        let Cli::Failed { message } = version(sbx, TIMEOUT) else {
+            panic!("expected a failure")
+        };
         let lines: Vec<&str> = message.lines().collect();
         assert_eq!(lines.len(), FAILURE_LINES + 1, "{message}");
-        assert_eq!((lines[0], lines[1], lines[FAILURE_LINES]), ("…", "line 29", "line 40"));
+        assert_eq!(
+            (lines[0], lines[1], lines[FAILURE_LINES]),
+            ("…", "line 29", "line 40")
+        );
     }
 
     #[test]
@@ -363,23 +515,52 @@ mod tests {
         let sbx = d.file("bin", "sbx", "#!/bin/sh\nsleep 30\n", 0o755);
         let start = Instant::now();
         let got = version(sbx, Duration::from_millis(300));
-        assert!(start.elapsed() < Duration::from_secs(3), "took {:?}", start.elapsed());
-        assert_eq!(got, Cli::Failed { message: "sbx version didn't finish within 0.3 seconds.".into() });
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "took {:?}",
+            start.elapsed()
+        );
+        assert_eq!(
+            got,
+            Cli::Failed {
+                message: "sbx version didn't finish within 0.3 seconds.".into()
+            }
+        );
     }
 
     #[test]
     fn pail_sbx_wins_over_path_and_must_be_absolute() {
         let d = Dir::new("override");
-        let answers = |v: &str| format!("#!/bin/sh\necho '{{\"client\":{{\"version\":\"{v}\"}}}}'\n");
+        let answers =
+            |v: &str| format!("#!/bin/sh\necho '{{\"client\":{{\"version\":\"{v}\"}}}}'\n");
         let chosen = d.file("chosen", "sbx", &answers("v1-chosen"), 0o755);
         d.file("path", "sbx", &answers("v1-path"), 0o755);
         let path = joined(&[&d.sub("path")]);
-        let check = |over: Option<&str>| check_with(over.map(OsString::from), Some(&path), &[], TIMEOUT);
+        let check =
+            |over: Option<&str>| check_with(over.map(OsString::from), Some(&path), &[], TIMEOUT);
 
-        assert_eq!(check(Some(chosen.to_str().unwrap())), Cli::Ready { path: chosen.clone(), version: "v1-chosen".into() });
-        assert_eq!(check(None), Cli::Ready { path: d.0.join("path/sbx"), version: "v1-path".into() });
-        assert_eq!(check(Some(&d.sub("nowhere/sbx"))), Cli::Missing, "an override that isn't there doesn't fall back to PATH");
-        let Cli::Failed { message } = check(Some("sbx")) else { panic!("a bare name is refused") };
+        assert_eq!(
+            check(Some(chosen.to_str().unwrap())),
+            Cli::Ready {
+                path: chosen.clone(),
+                version: "v1-chosen".into()
+            }
+        );
+        assert_eq!(
+            check(None),
+            Cli::Ready {
+                path: d.0.join("path/sbx"),
+                version: "v1-path".into()
+            }
+        );
+        assert_eq!(
+            check(Some(&d.sub("nowhere/sbx"))),
+            Cli::Missing,
+            "an override that isn't there doesn't fall back to PATH"
+        );
+        let Cli::Failed { message } = check(Some("sbx")) else {
+            panic!("a bare name is refused")
+        };
         assert!(message.contains("absolute"), "{message}");
     }
 
@@ -409,7 +590,13 @@ mod tests {
 
     #[test]
     fn parses_the_installed_clis_list() {
-        let want = Sandbox { name: "opencode-learn-ai-coding-starter".into(), status: "stopped".into(), agent: "opencode".into(), workspaces: vec!["/Users/dev/learn-ai-coding-starter".into()], workspace_missing: false };
+        let want = Sandbox {
+            name: "opencode-learn-ai-coding-starter".into(),
+            status: "stopped".into(),
+            agent: "opencode".into(),
+            workspaces: vec!["/Users/dev/learn-ai-coding-starter".into()],
+            workspace_missing: false,
+        };
         assert_eq!(parse_list(LS_ONE.as_bytes()).unwrap(), vec![want]);
     }
 
@@ -432,28 +619,57 @@ mod tests {
 
     #[test]
     fn missing_or_null_fields_read_as_empty_and_unknown_ones_are_ignored() {
-        let got = parse_list(br#"[{"name":"a","workspaces":null,"agent":null,"detached":true,"ports":[8080]}]"#).unwrap();
-        assert_eq!(got, vec![Sandbox { name: "a".into(), ..Sandbox::default() }]);
+        let got = parse_list(
+            br#"[{"name":"a","workspaces":null,"agent":null,"detached":true,"ports":[8080]}]"#,
+        )
+        .unwrap();
+        assert_eq!(
+            got,
+            vec![Sandbox {
+                name: "a".into(),
+                ..Sandbox::default()
+            }]
+        );
     }
 
     #[test]
     fn a_list_pail_cant_read_is_an_error() {
-        assert!(parse_list(br#"{"sandboxes":[]}"#).is_err(), "the pre-0.48 shape");
-        assert!(parse_list(br#"[{"status":"running"}]"#).is_err(), "a sandbox without a name");
+        assert!(
+            parse_list(br#"{"sandboxes":[]}"#).is_err(),
+            "the pre-0.48 shape"
+        );
+        assert!(
+            parse_list(br#"[{"status":"running"}]"#).is_err(),
+            "a sandbox without a name"
+        );
     }
 
     #[test]
     fn lists_through_the_cli() {
         let d = Dir::new("ls");
-        let script = format!("#!/bin/sh\n[ \"$1\" = --no-input ] && [ \"$2\" = ls ] && [ \"$3\" = --json ] && [ $# -eq 3 ] || exit 3\ncat <<'EOF'\n{LS_ONE}\nEOF\n");
+        let script = format!(
+            "#!/bin/sh\n[ \"$1\" = --no-input ] && [ \"$2\" = ls ] && [ \"$3\" = --json ] && [ $# -eq 3 ] || exit 3\ncat <<'EOF'\n{LS_ONE}\nEOF\n"
+        );
         let sbx = d.file("bin dir", "sbx", &script, 0o755);
         assert_eq!(list_with(&sbx, TIMEOUT).unwrap().len(), 1);
 
-        let broken = d.file("broken", "sbx", "#!/bin/sh\necho 'You are not signed in. Run: sbx login' >&2\nexit 1\n", 0o755);
-        assert_eq!(list_with(&broken, TIMEOUT), Err("You are not signed in. Run: sbx login".into()));
+        let broken = d.file(
+            "broken",
+            "sbx",
+            "#!/bin/sh\necho 'You are not signed in. Run: sbx login' >&2\nexit 1\n",
+            0o755,
+        );
+        assert_eq!(
+            list_with(&broken, TIMEOUT),
+            Err("You are not signed in. Run: sbx login".into())
+        );
         let garbled = d.file("garbled", "sbx", "#!/bin/sh\necho 'NAME  STATUS'\n", 0o755);
         let message = list_with(&garbled, TIMEOUT).unwrap_err();
-        assert!(message.starts_with("`sbx ls --json` printed something Pail doesn't understand") && message.ends_with("NAME  STATUS"), "{message}");
+        assert!(
+            message.starts_with("`sbx ls --json` printed something Pail doesn't understand")
+                && message.ends_with("NAME  STATUS"),
+            "{message}"
+        );
     }
 
     #[test]
@@ -461,10 +677,22 @@ mod tests {
         let d = Dir::new("account");
         let script = "#!/bin/sh\n[ \"$*\" = '--no-input secret ls --global --service openai --json' ] || exit 3\ncat <<'EOF'\n{\"secrets\":[{\"scope\":\"(global)\",\"type\":\"service\",\"name\":\"openai\",\"secret\":\"(stored)\"}]}\nEOF\n";
         let sbx = d.file("bin dir", "sbx", script, 0o755);
-        assert_eq!(openai_account_with(&sbx, TIMEOUT), Ok(Some("service".into())));
+        assert_eq!(
+            openai_account_with(&sbx, TIMEOUT),
+            Ok(Some("service".into()))
+        );
         let signed_in = d.file("signed in", "sbx", "#!/bin/sh\necho '{\"secrets\":[{\"scope\":\"global\",\"type\":\"service\",\"name\":\"openai\",\"secret\":\"(oauth configured)\"}]}'\n", 0o755);
-        assert_eq!(openai_account_with(&signed_in, TIMEOUT), Ok(Some("oauth".into())), "as sbx 0.55 lists a ChatGPT sign-in");
-        let none = d.file("none", "sbx", "#!/bin/sh\necho '{\"secrets\": []}'\n", 0o755);
+        assert_eq!(
+            openai_account_with(&signed_in, TIMEOUT),
+            Ok(Some("oauth".into())),
+            "as sbx 0.55 lists a ChatGPT sign-in"
+        );
+        let none = d.file(
+            "none",
+            "sbx",
+            "#!/bin/sh\necho '{\"secrets\": []}'\n",
+            0o755,
+        );
         assert_eq!(openai_account_with(&none, TIMEOUT), Ok(None));
     }
 
@@ -473,12 +701,23 @@ mod tests {
         let d = Dir::new("key");
         let got = d.0.join("got");
         // Records its arguments and what it read, then answers as sbx does.
-        let script = format!("#!/bin/sh\nprintf '%s ' \"$@\" > '{0}'\necho >> '{0}'\ncat >> '{0}'\necho 'Saved secret openai (global)'\n", got.display());
+        let script = format!(
+            "#!/bin/sh\nprintf '%s ' \"$@\" > '{0}'\necho >> '{0}'\ncat >> '{0}'\necho 'Saved secret openai (global)'\n",
+            got.display()
+        );
         let sbx = d.file("bin dir", "sbx", &script, 0o755);
         assert_eq!(save_openai_key_with(&sbx, "sk-test 123", TIMEOUT), Ok(()));
-        assert_eq!(std::fs::read_to_string(&got).unwrap(), "--no-input secret set openai --force \nsk-test 123");
+        assert_eq!(
+            std::fs::read_to_string(&got).unwrap(),
+            "--no-input secret set openai --force \nsk-test 123"
+        );
         // sbx repeating the key it was given, as an error might: Pail says only that it failed.
-        let refused = d.file("refused", "sbx", "#!/bin/sh\nkey=$(cat)\necho \"error: invalid key $key\" >&2\necho \"$key\"\nexit 1\n", 0o755);
+        let refused = d.file(
+            "refused",
+            "sbx",
+            "#!/bin/sh\nkey=$(cat)\necho \"error: invalid key $key\" >&2\necho \"$key\"\nexit 1\n",
+            0o755,
+        );
         let said = save_openai_key_with(&refused, "sk-secret-123", TIMEOUT).unwrap_err();
         assert_eq!(said, format!("{KEY_NOT_SAVED} (exit status: 1)"));
         assert!(!said.contains("sk-secret"));
@@ -491,10 +730,17 @@ mod tests {
         // Exits 3 unless it gets exactly these arguments, the folder as one with its space.
         let script = format!(
             "#!/bin/sh\n[ $# -eq 7 ] && [ \"$1 $2 $3 $4 $5 $6\" = '--no-input create --no-progress --name codex-my-website codex' ] && [ \"$7\" = '{}' ] || exit 3\necho '  ✓ Created sandbox codex-my-website'\n",
-            folder.display());
+            folder.display()
+        );
         let sbx = d.file("bin dir", "sbx", &script, 0o755);
-        assert_eq!(create_with(&sbx, "codex-my-website", "codex", &folder, TIMEOUT), Ok(()));
-        assert_eq!(create_with(&sbx, "other", "codex", &folder, TIMEOUT), Err("sbx exit status: 3".into()));
+        assert_eq!(
+            create_with(&sbx, "codex-my-website", "codex", &folder, TIMEOUT),
+            Ok(())
+        );
+        assert_eq!(
+            create_with(&sbx, "other", "codex", &folder, TIMEOUT),
+            Err("sbx exit status: 3".into())
+        );
     }
 
     #[test]
@@ -504,11 +750,27 @@ mod tests {
         let taken = d.file("taken", "sbx", "#!/bin/sh\necho '  ○ codex — now ships as a kit; resolving docker.io/sbx/codex:latest' >&2\necho \"error: sandbox 'pail' already exists; connect to the existing sandbox\" >&2\necho '  try: sbx run --name pail' >&2\nexit 1\n", 0o755);
         assert_eq!(create_with(&taken, "pail", "codex", Path::new("/tmp"), TIMEOUT),
             Err("error: sandbox 'pail' already exists; connect to the existing sandbox\n  try: sbx run --name pail".into()));
-        let plain = d.file("plain", "sbx", "#!/bin/sh\necho 'daemon not running' >&2\nexit 1\n", 0o755);
-        assert_eq!(create_with(&plain, "pail", "codex", Path::new("/tmp"), TIMEOUT), Err("daemon not running".into()));
+        let plain = d.file(
+            "plain",
+            "sbx",
+            "#!/bin/sh\necho 'daemon not running' >&2\nexit 1\n",
+            0o755,
+        );
+        assert_eq!(
+            create_with(&plain, "pail", "codex", Path::new("/tmp"), TIMEOUT),
+            Err("daemon not running".into())
+        );
         let slow = d.file("slow", "sbx", "#!/bin/sh\nsleep 5\n", 0o755);
-        assert_eq!(create_with(&slow, "pail", "codex", Path::new("/tmp"), Duration::from_millis(200)),
-            Err("sbx create didn't finish within 0.2 seconds.".into()));
+        assert_eq!(
+            create_with(
+                &slow,
+                "pail",
+                "codex",
+                Path::new("/tmp"),
+                Duration::from_millis(200)
+            ),
+            Err("sbx create didn't finish within 0.2 seconds.".into())
+        );
     }
 
     #[test]
@@ -517,10 +779,17 @@ mod tests {
         let script = "#!/bin/sh\n[ $# -eq 5 ] && [ \"$1 $2 $3 $4 $5\" = '--no-input rm --force -- codex-pail' ] || exit 3\necho 'Removed sandbox codex-pail'\n";
         let sbx = d.file("bin dir", "sbx", script, 0o755);
         assert_eq!(remove_with(&sbx, "codex-pail", TIMEOUT), Ok(()));
-        assert_eq!(remove_with(&sbx, "--all", TIMEOUT), Err("sbx exit status: 3".into()), "a name is only ever a name");
+        assert_eq!(
+            remove_with(&sbx, "--all", TIMEOUT),
+            Err("sbx exit status: 3".into()),
+            "a name is only ever a name"
+        );
         // What sbx v0.55.0 printed for a name that's gone.
         let gone = d.file("gone", "sbx", "#!/bin/sh\necho \"error: sandbox 'codex-pail' not found\" >&2\necho '  try: sbx ls' >&2\nexit 1\n", 0o755);
-        assert_eq!(remove_with(&gone, "codex-pail", TIMEOUT), Err("error: sandbox 'codex-pail' not found\n  try: sbx ls".into()));
+        assert_eq!(
+            remove_with(&gone, "codex-pail", TIMEOUT),
+            Err("error: sandbox 'codex-pail' not found\n  try: sbx ls".into())
+        );
     }
 
     #[test]
@@ -529,11 +798,20 @@ mod tests {
         let script = "#!/bin/sh\n[ $# -eq 4 ] && [ \"$1 $2 $3 $4\" = '--no-input stop -- codex-pail' ] || exit 3\necho 'Stopped sandbox codex-pail'\n";
         let sbx = d.file("bin dir", "sbx", script, 0o755);
         assert_eq!(stop_with(&sbx, "codex-pail", TIMEOUT), Ok(()));
-        assert_eq!(stop_with(&sbx, "other", TIMEOUT), Err("sbx exit status: 3".into()));
+        assert_eq!(
+            stop_with(&sbx, "other", TIMEOUT),
+            Err("sbx exit status: 3".into())
+        );
         // What sbx v0.55.0 printed for a name that's gone.
         let gone = d.file("gone", "sbx", "#!/bin/sh\necho \"error: sandbox 'codex-pail' not found\" >&2\necho '  try: sbx ls' >&2\nexit 1\n", 0o755);
-        assert_eq!(stop_with(&gone, "codex-pail", TIMEOUT), Err("error: sandbox 'codex-pail' not found\n  try: sbx ls".into()));
+        assert_eq!(
+            stop_with(&gone, "codex-pail", TIMEOUT),
+            Err("error: sandbox 'codex-pail' not found\n  try: sbx ls".into())
+        );
         let slow = d.file("slow", "sbx", "#!/bin/sh\nsleep 5\n", 0o755);
-        assert_eq!(stop_with(&slow, "codex-pail", Duration::from_millis(200)), Err("sbx stop didn't finish within 0.2 seconds.".into()));
+        assert_eq!(
+            stop_with(&slow, "codex-pail", Duration::from_millis(200)),
+            Err("sbx stop didn't finish within 0.2 seconds.".into())
+        );
     }
 }

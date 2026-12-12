@@ -25,7 +25,9 @@ pub struct Sandbox {
 /// sbx is written in Go, whose JSON encoder writes a nil list as `null` rather than `[]`.
 /// `#[serde(default)]` only covers a missing field, so a `null` would fail the whole listing;
 /// this reads it as empty instead.
-fn null_as_empty<'de, D: Deserializer<'de>, T: Default + Deserialize<'de>>(d: D) -> Result<T, D::Error> {
+fn null_as_empty<'de, D: Deserializer<'de>, T: Default + Deserialize<'de>>(
+    d: D,
+) -> Result<T, D::Error> {
     Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
 }
 
@@ -40,12 +42,35 @@ pub fn samples() -> Vec<Sandbox> {
         workspace_missing: false,
     };
     vec![
-        sample("codex-docker-sandboxes-desktop-manager-experiment", "running", "codex", &["/Users/dev/code/docker-sandboxes-desktop-manager-experiment"]),
+        sample(
+            "codex-docker-sandboxes-desktop-manager-experiment",
+            "running",
+            "codex",
+            &["/Users/dev/code/docker-sandboxes-desktop-manager-experiment"],
+        ),
         sample("codex-pail", "stopped", "codex", &["/Users/dev/code/pail"]),
-        sample("claude-api-server", "creating", "claude", &["/Users/dev/code/api-server", "/Users/dev/code/shared-protos"]),
-        sample("opencode-website", "starting", "opencode", &["/Users/dev/code/My Website"]),
+        sample(
+            "claude-api-server",
+            "creating",
+            "claude",
+            &[
+                "/Users/dev/code/api-server",
+                "/Users/dev/code/shared-protos",
+            ],
+        ),
+        sample(
+            "opencode-website",
+            "starting",
+            "opencode",
+            &["/Users/dev/code/My Website"],
+        ),
         sample("codex-docs", "stopping", "codex", &["/Users/dev/code/docs"]),
-        sample("copilot-data-pipeline", "failed", "copilot", &["/Users/dev/code/data-pipeline"]),
+        sample(
+            "copilot-data-pipeline",
+            "failed",
+            "copilot",
+            &["/Users/dev/code/data-pipeline"],
+        ),
         sample("shell-scratch", "paused", "shell", &[]),
     ]
 }

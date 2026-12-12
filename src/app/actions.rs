@@ -12,8 +12,12 @@ pub(super) const OPEN_REFRESH: f64 = 3.0;
 /// Open: opens the selected sandbox's agent in Terminal or Rex, when the menu bar's Open Session
 /// is enabled.
 pub(super) fn open_session(s: &mut State, tx: &mut Tx) {
-    if !menu::enabled(s).open { return }
-    let Cli::Ready { path, .. } = &s.cli else { return };
+    if !menu::enabled(s).open {
+        return;
+    }
+    let Cli::Ready { path, .. } = &s.cli else {
+        return;
+    };
     let Some(sandbox) = selected(s) else { return };
     let job = session::Job::agent(path, sandbox);
     launch(s, job, tx);
@@ -23,7 +27,9 @@ pub(super) fn open_session(s: &mut State, tx: &mut Tx) {
 /// front. Pressing again within [`OPEN_COOLDOWN`] seconds does nothing. A failure is kept under
 /// the job's title, which for an agent is its sandbox's name.
 pub(super) fn launch(s: &mut State, job: session::Job, tx: &mut Tx) {
-    if s.opening_until.is_some() { return }
+    if s.opening_until.is_some() {
+        return;
+    }
     let (dir, rex, app) = (s.scripts.clone(), s.rex.clone(), open_in(s));
     let until = tx.clock() + OPEN_COOLDOWN;
     s.opening_until = Some(until);
@@ -33,9 +39,11 @@ pub(super) fn launch(s: &mut State, job: session::Job, tx: &mut Tx) {
     // Each way ends with something for macOS to open: Terminal's script, or Rex itself.
     let work = move || {
         let opened = match (app, rex) {
-            (OpenIn::Rex, Some(rex)) => rex::open(&rex.cli, &job).map(|session| (rex.app, Some(session)))
+            (OpenIn::Rex, Some(rex)) => rex::open(&rex.cli, &job)
+                .map(|session| (rex.app, Some(session)))
                 .map_err(|e| format!("Rex didn't open the session: {e}")),
-            _ => session::write(&dir, &job).map(|script| (script, None))
+            _ => session::write(&dir, &job)
+                .map(|script| (script, None))
                 .map_err(|e| format!("Couldn't write the script for Terminal: {e}")),
         };
         (job.title, opened)
@@ -51,11 +59,15 @@ pub(super) type Opened = (String, Result<(PathBuf, Option<String>), String>);
 
 pub(super) fn opened(s: &mut State, (name, opened): Opened, tx: &mut Tx) {
     let opened = opened.and_then(|(path, session)| {
-        tx.open_path(&path).map(|()| session).map_err(|e| format!("Couldn't open {}: {e:?}", path.display()))
+        tx.open_path(&path)
+            .map(|()| session)
+            .map_err(|e| format!("Couldn't open {}: {e:?}", path.display()))
     });
     match opened {
         Ok(session) => {
-            if let Some(session) = session { s.rex_sessions.insert(name, session); }
+            if let Some(session) = session {
+                s.rex_sessions.insert(name, session);
+            }
             s.next_poll = s.next_poll.min(tx.clock() + OPEN_REFRESH);
         }
         Err(message) => s.open_failed = Some((name, message)),
@@ -67,12 +79,25 @@ pub(super) fn opened(s: &mut State, (name, opened): Opened, tx: &mut Tx) {
 /// agents' tabs but Rex keeps their session, so the session Pail opened the sandbox in closes too
 /// once it's empty, still as part of stopping, so Open can't add a tab to it as it goes.
 pub(super) fn stop_sandbox(s: &mut State, _: &mut Tx) {
-    if !menu::enabled(s).stop { return }
-    let Cli::Ready { path, .. } = &s.cli else { return };
+    if !menu::enabled(s).stop {
+        return;
+    }
+    let Cli::Ready { path, .. } = &s.cli else {
+        return;
+    };
     let Some(sandbox) = selected(s) else { return };
     let (stop, path, name) = (s.backend.stop, path.clone(), sandbox.name.clone());
-    let close = s.rex.as_ref().zip(s.rex_sessions.get(&name))
-        .map(|(rex, session)| (s.backend.close_rex_session, rex.cli.clone(), session.clone()));
+    let close = s
+        .rex
+        .as_ref()
+        .zip(s.rex_sessions.get(&name))
+        .map(|(rex, session)| {
+            (
+                s.backend.close_rex_session,
+                rex.cli.clone(),
+                session.clone(),
+            )
+        });
     s.stopping.insert(name.clone());
     s.stop_failed = None;
     let work = {
@@ -80,7 +105,8 @@ pub(super) fn stop_sandbox(s: &mut State, _: &mut Tx) {
         move || {
             let stopped = stop(&path, &name);
             if let (Ok(()), Some((close, cli, session))) = (&stopped, close)
-                && let Err(message) = close(&cli, &session) {
+                && let Err(message) = close(&cli, &session)
+            {
                 eprintln!("pail: couldn't close the stopped sandbox's Rex session: {message}");
             }
             (name, stopped)
@@ -103,7 +129,8 @@ pub(super) fn stopped(s: &mut State, (name, stopped): Stopped, _: &mut Tx) {
         Ok(()) => {
             s.rex_sessions.remove(&name);
             if let Inventory::Loaded(list) = &mut s.inventory
-                && let Some(sandbox) = list.iter_mut().find(|sb| sb.name == name) {
+                && let Some(sandbox) = list.iter_mut().find(|sb| sb.name == name)
+            {
                 sandbox.status = "stopped".into();
             }
         }
@@ -115,7 +142,9 @@ pub(super) fn stopped(s: &mut State, (name, stopped): Stopped, _: &mut Tx) {
 /// Remove…: asks to confirm removing the selected sandbox, when it's stopped. Not over another
 /// dialog.
 pub(super) fn ask_remove(s: &mut State, tx: &mut Tx) {
-    if !menu::enabled(s).remove { return }
+    if !menu::enabled(s).remove {
+        return;
+    }
     let Some(sandbox) = selected(s) else { return };
     let removal = remove::Removal::new(sandbox);
     s.modal = Modal::Remove(removal);
@@ -124,20 +153,34 @@ pub(super) fn ask_remove(s: &mut State, tx: &mut Tx) {
 
 /// Cancel, Esc or a click outside, except while `sbx rm` runs.
 pub(super) fn cancel_remove(s: &mut State) {
-    if s.removal().is_some() { s.modal.close() }
+    if s.removal().is_some() {
+        s.modal.close()
+    }
 }
 
 /// Remove, once the sandbox's name is typed: runs `sbx rm` for it. Pressing again while it runs
 /// does nothing.
 pub(super) fn remove_sandbox(s: &mut State, _: &mut Tx) {
-    let Cli::Ready { path, .. } = &s.cli else { return };
+    let Cli::Ready { path, .. } = &s.cli else {
+        return;
+    };
     let (remove, path) = (s.backend.remove, path.clone());
-    let Some(removal) = s.removal_mut().filter(|r| r.confirmed()) else { return };
+    let Some(removal) = s.removal_mut().filter(|r| r.confirmed()) else {
+        return;
+    };
     removal.removing = true;
     removal.error = None;
     let name = removal.name.clone();
-    if let Err(message) = in_background(s, "sbx rm", move || { let removed = remove(&path, &name); (name, removed) }, removed)
-        && let Some(removal) = s.removal_mut() {
+    if let Err(message) = in_background(
+        s,
+        "sbx rm",
+        move || {
+            let removed = remove(&path, &name);
+            (name, removed)
+        },
+        removed,
+    ) && let Some(removal) = s.removal_mut()
+    {
         removal.removing = false;
         removal.error = Some(message);
     }
@@ -150,13 +193,19 @@ pub(super) fn removed(s: &mut State, (name, removed): (String, Result<(), String
         Ok(()) => {
             s.modal = Modal::None;
             s.rex_sessions.remove(&name);
-            if let Inventory::Loaded(list) = &mut s.inventory { list.retain(|sb| sb.name != name) }
-            if s.selected.as_deref() == Some(name.as_str()) { s.selected = None }
+            if let Inventory::Loaded(list) = &mut s.inventory {
+                list.retain(|sb| sb.name != name)
+            }
+            if s.selected.as_deref() == Some(name.as_str()) {
+                s.selected = None
+            }
         }
-        Err(message) => if let Some(removal) = s.removal_mut() {
-            removal.removing = false;
-            removal.error = Some(message);
-        },
+        Err(message) => {
+            if let Some(removal) = s.removal_mut() {
+                removal.removing = false;
+                removal.error = Some(message);
+            }
+        }
     }
     start_list(s);
 }

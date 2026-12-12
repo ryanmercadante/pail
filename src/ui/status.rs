@@ -27,7 +27,10 @@ fn tone(status: &str) -> Tone {
 /// `running` reads as "Running".
 fn label(status: &str) -> String {
     let mut chars = status.chars();
-    chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default()
+    chars
+        .next()
+        .map(|c| c.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
 }
 
 /// A green dot while running, an amber turning ring while the sandbox changes state, a red dot
@@ -36,11 +39,17 @@ pub fn badge(status: &str, k: &Kit) -> El {
     let dot = |color| el().size(6.0, 6.0).radius(3.0).fill(color);
     let (mark, ink) = match tone(status) {
         Tone::Running => (dot(k.c.success.icon), k.c.success.fg),
-        Tone::Busy => (Loader::new().size(10.0).color(k.c.warning.icon).build(k), k.c.warning.fg),
+        Tone::Busy => (
+            Loader::new().size(10.0).color(k.c.warning.icon).build(k),
+            k.c.warning.fg,
+        ),
         Tone::Failed => (dot(k.c.danger.icon), k.c.danger.fg),
         Tone::Idle => (dot(k.c.text_faint), k.c.text_faint),
     };
-    row().key("sandbox-status").gap(5.0).center_y()
+    row()
+        .key("sandbox-status")
+        .gap(5.0)
+        .center_y()
         .child(row().size(10.0, 10.0).center().child(mark))
         .child(text(label(status)).font(k.ty.small).color(ink))
 }
@@ -52,9 +61,13 @@ mod tests {
     #[test]
     fn statuses_read_as_running_changing_failed_or_idle() {
         assert_eq!(tone("running"), Tone::Running);
-        for s in ["creating", "starting", "stopping", "removing"] { assert_eq!(tone(s), Tone::Busy, "{s}"); }
+        for s in ["creating", "starting", "stopping", "removing"] {
+            assert_eq!(tone(s), Tone::Busy, "{s}");
+        }
         assert_eq!(tone("failed"), Tone::Failed);
-        for s in ["stopped", "paused", "", "something-new"] { assert_eq!(tone(s), Tone::Idle, "{s}"); }
+        for s in ["stopped", "paused", "", "something-new"] {
+            assert_eq!(tone(s), Tone::Idle, "{s}");
+        }
     }
 
     #[test]

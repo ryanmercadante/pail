@@ -5,7 +5,9 @@ use super::*;
 /// New Sandbox: opens the form, with the name field focused. Not again while it's open: ⌘N comes
 /// from the menu bar, past the dialog, and a new form would lose track of a create under way.
 pub(super) fn new_sandbox(s: &mut State, tx: &mut Tx) {
-    if !menu::enabled(s).new_sandbox { return }
+    if !menu::enabled(s).new_sandbox {
+        return;
+    }
     s.modal = Modal::NewSandbox(Draft::default());
     tx.focus("new-name", false);
 }
@@ -14,8 +16,12 @@ pub(super) fn new_sandbox(s: &mut State, tx: &mut Tx) {
 /// selected. Does nothing while the form is incomplete or already creating, so a double-click
 /// creates once.
 pub(super) fn create(s: &mut State, _: &mut Tx) {
-    let Cli::Ready { path, .. } = &s.cli else { return };
-    let Some((name, folder)) = s.draft().and_then(|draft| draft.to_create(rows(s))) else { return };
+    let Cli::Ready { path, .. } = &s.cli else {
+        return;
+    };
+    let Some((name, folder)) = s.draft().and_then(|draft| draft.to_create(rows(s))) else {
+        return;
+    };
     let (create, path) = (s.backend.create, path.clone());
     if let Some(draft) = s.draft_mut() {
         draft.creating = true;
@@ -26,7 +32,8 @@ pub(super) fn create(s: &mut State, _: &mut Tx) {
         (name, made)
     };
     if let Err(message) = in_background(s, "sbx create", work, created)
-        && let Some(draft) = s.draft_mut() {
+        && let Some(draft) = s.draft_mut()
+    {
         draft.creating = false;
         draft.error = Some(message);
     }
@@ -57,7 +64,9 @@ pub(super) fn created(s: &mut State, (name, made): Created, tx: &mut Tx) {
 pub(super) fn finish_create(s: &mut State) -> Option<String> {
     let name = s.created.take()?;
     // Closed outright: the form is still waiting on this create.
-    if s.draft().is_some() { s.modal = Modal::None }
+    if s.draft().is_some() {
+        s.modal = Modal::None
+    }
     s.selected = Some(name.clone());
     Some(name)
 }
@@ -67,11 +76,19 @@ pub(super) fn finish_create(s: &mut State) -> Option<String> {
 pub(super) fn choose_folder(s: &mut State, tx: &mut Tx) {
     let options = FileDialogOptions {
         title: "Choose a Folder for the New Sandbox".into(),
-        directory: s.draft().and_then(|draft| draft.folder.as_deref()).and_then(Path::parent).map(Path::to_path_buf),
+        directory: s
+            .draft()
+            .and_then(|draft| draft.folder.as_deref())
+            .and_then(Path::parent)
+            .map(Path::to_path_buf),
         ..FileDialogOptions::new()
     };
     tx.open_folder(options, |s: &mut State, answer, _| match answer {
-        Ok(Some(folder)) => if let Some(draft) = s.draft_mut() { draft.choose(folder) },
+        Ok(Some(folder)) => {
+            if let Some(draft) = s.draft_mut() {
+                draft.choose(folder)
+            }
+        }
         Ok(None) => {}
         Err(e) => eprintln!("pail: the folder picker failed: {}", e.0),
     });
@@ -79,5 +96,7 @@ pub(super) fn choose_folder(s: &mut State, tx: &mut Tx) {
 
 /// Cancel, Esc or a click outside the form, except while `sbx create` runs.
 pub(super) fn cancel_new_sandbox(s: &mut State) {
-    if s.draft().is_some() { s.modal.close() }
+    if s.draft().is_some() {
+        s.modal.close()
+    }
 }

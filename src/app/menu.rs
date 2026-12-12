@@ -29,7 +29,8 @@ pub(super) fn enabled(s: &State) -> Enabled {
         settings: free,
         // Not while it stops, nor without its workspace folder, which `sbx run` refuses, nor
         // within Open's cooldown.
-        open: sandbox.is_some_and(|sb| !stopping(sb) && !sb.workspace_missing) && s.opening_until.is_none(),
+        open: sandbox.is_some_and(|sb| !stopping(sb) && !sb.workspace_missing)
+            && s.opening_until.is_none(),
         stop: sandbox.is_some_and(|sb| sb.status == "running" && !stopping(sb)),
         remove: sandbox.is_some_and(|sb| sb.status == "stopped" && !stopping(sb)),
         refresh: !matches!(s.cli, Cli::Checking),
@@ -42,19 +43,42 @@ pub(super) fn enabled(s: &State) -> Enabled {
 pub(super) fn items(on: Enabled) -> [MenuItem<State>; 9] {
     [
         MenuItem::about("About Pail", show_about),
-        MenuItem::new("New Sandbox…", new_sandbox).id("new-sandbox").menu("File").enabled(on.new_sandbox)
+        MenuItem::new("New Sandbox…", new_sandbox)
+            .id("new-sandbox")
+            .menu("File")
+            .enabled(on.new_sandbox)
             .key_equivalent(shortcuts::parse(shortcuts::NEW_SANDBOX)),
-        MenuItem::new("Settings…", open_settings).id("settings").enabled(on.settings)
+        MenuItem::new("Settings…", open_settings)
+            .id("settings")
+            .enabled(on.settings)
             .key_equivalent(shortcuts::parse(shortcuts::SETTINGS)),
-        MenuItem::new("Open Session", open_session).id("open-session").menu("File").enabled(on.open)
+        MenuItem::new("Open Session", open_session)
+            .id("open-session")
+            .menu("File")
+            .enabled(on.open)
             .key_equivalent(shortcuts::parse(shortcuts::OPEN_SESSION)),
-        MenuItem::new("Stop Sandbox", stop_sandbox).id("stop-sandbox").menu("File").enabled(on.stop),
+        MenuItem::new("Stop Sandbox", stop_sandbox)
+            .id("stop-sandbox")
+            .menu("File")
+            .enabled(on.stop),
         // No ⌘⌫: as a menu shortcut it would take ⌘⌫ from text fields, this dialog's included.
-        MenuItem::new("Remove Sandbox…", ask_remove).id("remove-sandbox").menu("File").enabled(on.remove),
-        MenuItem::new("Refresh", |s, _| refresh(s)).id("refresh").menu("View").enabled(on.refresh)
+        MenuItem::new("Remove Sandbox…", ask_remove)
+            .id("remove-sandbox")
+            .menu("File")
+            .enabled(on.remove),
+        MenuItem::new("Refresh", |s, _| refresh(s))
+            .id("refresh")
+            .menu("View")
+            .enabled(on.refresh)
             .key_equivalent(shortcuts::parse(shortcuts::REFRESH)),
-        MenuItem::new("Pail License", open_license).id("license").menu("Help").enabled(on.license),
-        MenuItem::new("Third-Party Notices", open_notices).id("notices").menu("Help").enabled(on.notices),
+        MenuItem::new("Pail License", open_license)
+            .id("license")
+            .menu("Help")
+            .enabled(on.license),
+        MenuItem::new("Third-Party Notices", open_notices)
+            .id("notices")
+            .menu("Help")
+            .enabled(on.notices),
     ]
 }
 
@@ -62,7 +86,9 @@ pub(super) fn items(on: Enabled) -> [MenuItem<State>; 9] {
 /// runs after every change. Before the window's menu bar is up, it tries again next frame.
 pub(super) fn sync(s: &State) {
     let on = enabled(s);
-    if s.menu.get() == Some(on) { return }
+    if s.menu.get() == Some(on) {
+        return;
+    }
     match s.handle.set_menu(items(on)) {
         Ok(()) => s.menu.set(Some(on)),
         Err(rune::MenuError::NotRunning) => {}

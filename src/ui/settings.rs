@@ -25,13 +25,21 @@ pub fn open_prefs() -> Prefs {
 /// to its place when only the old one is there.
 fn open_moving(open: impl Fn(&str) -> Prefs) -> Prefs {
     let prefs = open(PREFS_ID);
-    let Some(new) = prefs.path().and_then(Path::parent).map(Path::to_path_buf) else { return prefs };
-    let Some(old) = new.parent().map(|base| base.join(OLD_PREFS_ID)) else { return prefs };
+    let Some(new) = prefs.path().and_then(Path::parent).map(Path::to_path_buf) else {
+        return prefs;
+    };
+    let Some(old) = new.parent().map(|base| base.join(OLD_PREFS_ID)) else {
+        return prefs;
+    };
     match move_folder(&old, &new) {
         Ok(true) => open(PREFS_ID),
         Ok(false) => prefs,
         Err(e) => {
-            eprintln!("pail: couldn't move settings from {} to {}: {e}", old.display(), new.display());
+            eprintln!(
+                "pail: couldn't move settings from {} to {}: {e}",
+                old.display(),
+                new.display()
+            );
             prefs
         }
     }
@@ -66,7 +74,11 @@ impl OpenIn {
 
     /// The saved choice, or Rex when it's installed and nothing was chosen yet.
     pub fn saved(prefs: &Prefs, rex_installed: bool) -> OpenIn {
-        prefs.get(OPEN_IN).unwrap_or(if rex_installed { OpenIn::Rex } else { OpenIn::Terminal })
+        prefs.get(OPEN_IN).unwrap_or(if rex_installed {
+            OpenIn::Rex
+        } else {
+            OpenIn::Terminal
+        })
     }
 
     pub fn save(self, prefs: &mut Prefs) {
@@ -149,7 +161,12 @@ pub enum Page {
 }
 
 impl Page {
-    const ALL: [Page; 4] = [Page::General, Page::Appearance, Page::Accounts, Page::Shortcuts];
+    const ALL: [Page; 4] = [
+        Page::General,
+        Page::Appearance,
+        Page::Accounts,
+        Page::Shortcuts,
+    ];
 
     pub fn title(self) -> &'static str {
         match self {
@@ -223,25 +240,80 @@ pub struct View<S> {
 /// The Settings dialog on `layer`, showing `v.page`. `accounts` is the Accounts page.
 pub fn dialog<S: 'static>(v: View<S>, accounts: El, k: &Kit, layer: &mut Vec<El>) {
     let go = v.go;
-    let nav = Page::ALL.into_iter().fold(col().key("settings-nav").w(NAV_W).h_full().fill(k.c.bg_deep).px(10.0).pt(14.0).gap(2.0), |nav, page| {
-        let here = page == v.page;
-        nav.child(row().key(format!("settings-nav-{}", page.id())).role("tab").label(page.title())
-            .w_full().h(30.0).px(10.0).gap(10.0).center_y().radius(6.0)
-            .fill(if here { k.c.layer_03 } else { rune::Color::TRANSPARENT })
-            .hover(if here { rune::Color::TRANSPARENT } else { k.c.hover })
-            .on_press(move |s: &mut S| go(s, page))
-            .child(icon(page.icon(), 16.0).color(if here { k.c.icon_base } else { k.c.icon_muted }))
-            .child(text(page.title()).font(k.ty.ui).color(if here { k.c.text_base } else { k.c.text_muted })))
-    });
+    let nav = Page::ALL.into_iter().fold(
+        col()
+            .key("settings-nav")
+            .w(NAV_W)
+            .h_full()
+            .fill(k.c.bg_deep)
+            .px(10.0)
+            .pt(14.0)
+            .gap(2.0),
+        |nav, page| {
+            let here = page == v.page;
+            nav.child(
+                row()
+                    .key(format!("settings-nav-{}", page.id()))
+                    .role("tab")
+                    .label(page.title())
+                    .w_full()
+                    .h(30.0)
+                    .px(10.0)
+                    .gap(10.0)
+                    .center_y()
+                    .radius(6.0)
+                    .fill(if here {
+                        k.c.layer_03
+                    } else {
+                        rune::Color::TRANSPARENT
+                    })
+                    .hover(if here {
+                        rune::Color::TRANSPARENT
+                    } else {
+                        k.c.hover
+                    })
+                    .on_press(move |s: &mut S| go(s, page))
+                    .child(icon(page.icon(), 16.0).color(if here {
+                        k.c.icon_base
+                    } else {
+                        k.c.icon_muted
+                    }))
+                    .child(text(page.title()).font(k.ty.ui).color(if here {
+                        k.c.text_base
+                    } else {
+                        k.c.text_muted
+                    })),
+            )
+        },
+    );
 
     let close = v.close;
-    let top = row().key("settings-top").w_full().h(48.0).pl(24.0).pr(12.0).gap(8.0).center_y()
+    let top = row()
+        .key("settings-top")
+        .w_full()
+        .h(48.0)
+        .pl(24.0)
+        .pr(12.0)
+        .gap(8.0)
+        .center_y()
         .child(text("Settings").font(k.ty.ui).color(k.c.text_muted))
         .child(text("/").font(k.ty.ui).color(k.c.text_faint))
-        .child(text(v.page.title()).key("settings-crumb").font(k.ty.ui).color(k.c.text_base))
+        .child(
+            text(v.page.title())
+                .key("settings-crumb")
+                .font(k.ty.ui)
+                .color(k.c.text_base),
+        )
         .child(spacer())
-        .child(IconButton::new(&glyphs::CLOSE).variant(IconButtonVariant::Ghost).label("Close").help("Close (Esc)")
-            .on_press(move |s: &mut S| close(s)).build(k).key("settings-close"));
+        .child(
+            IconButton::new(&glyphs::CLOSE)
+                .variant(IconButtonVariant::Ghost)
+                .label("Close")
+                .help("Close (Esc)")
+                .on_press(move |s: &mut S| close(s))
+                .build(k)
+                .key("settings-close"),
+        );
 
     let page = match v.page {
         Page::General => general(&v, k),
@@ -249,11 +321,30 @@ pub fn dialog<S: 'static>(v: View<S>, accounts: El, k: &Kit, layer: &mut Vec<El>
         Page::Accounts => accounts,
         Page::Shortcuts => crate::ui::shortcuts::page(k),
     };
-    let content = col().key("settings-content").grow(1.0).min_w(0.0).h_full()
+    let content = col()
+        .key("settings-content")
+        .grow(1.0)
+        .min_w(0.0)
+        .h_full()
         .child(top)
         .child(el().w_full().h(1.0).fill(k.c.border_muted))
-        .child(col().key("settings-page").w_full().grow(1.0).shrink().min_h(0.0).scroll(ScrollSpec::default())
-            .child(page.key(format!("settings-page-{}", v.page.id())).w_full().px(28.0).pt(20.0).pb(28.0).gap(24.0)));
+        .child(
+            col()
+                .key("settings-page")
+                .w_full()
+                .grow(1.0)
+                .shrink()
+                .min_h(0.0)
+                .scroll(ScrollSpec::default())
+                .child(
+                    page.key(format!("settings-page-{}", v.page.id()))
+                        .w_full()
+                        .px(28.0)
+                        .pt(20.0)
+                        .pb(28.0)
+                        .gap(24.0),
+                ),
+        );
 
     Dialog::new("settings-dialog", "Settings")
         .open(true)
@@ -261,10 +352,15 @@ pub fn dialog<S: 'static>(v: View<S>, accounts: El, k: &Kit, layer: &mut Vec<El>
         .width(WIDTH)
         .height(HEIGHT)
         .on_close(close)
-        .child(row().key("settings").w_full().h_full()
-            .child(nav)
-            .child(el().w(1.0).h_full().fill(k.c.border_muted))
-            .child(content))
+        .child(
+            row()
+                .key("settings")
+                .w_full()
+                .h_full()
+                .child(nav)
+                .child(el().w(1.0).h_full().fill(k.c.border_muted))
+                .child(content),
+        )
         .build(k, layer);
 }
 
@@ -273,45 +369,96 @@ fn general<S: 'static>(v: &View<S>, k: &Kit) -> El {
     let (what, control) = if v.rex_installed {
         const CHOICES: [OpenIn; 2] = [OpenIn::Terminal, OpenIn::Rex];
         let pick = v.pick;
-        let picker = SegmentedControl::new(&CHOICES.map(OpenIn::label), CHOICES.iter().position(|c| *c == v.chosen))
-            .label("Open sessions in")
-            .width(Some(180.0))
-            .on_pick(move |s: &mut S, i: usize, _: &mut Tx| pick(s, CHOICES[i]))
-            .build(k)
-            .key("settings-open-in");
+        let picker = SegmentedControl::new(
+            &CHOICES.map(OpenIn::label),
+            CHOICES.iter().position(|c| *c == v.chosen),
+        )
+        .label("Open sessions in")
+        .width(Some(180.0))
+        .on_pick(move |s: &mut S, i: usize, _: &mut Tx| pick(s, CHOICES[i]))
+        .build(k)
+        .key("settings-open-in");
         let what = match v.chosen {
             OpenIn::Terminal => "A Terminal window for each session.",
             OpenIn::Rex => "A Rex session named after the sandbox. Opening it again adds a tab.",
         };
         (what, picker)
     } else {
-        ("A Terminal window for each session. Install Rex to open sessions there instead.",
-         text("Terminal").key("settings-open-in-only").font(k.ty.ui).color(k.c.text_muted))
+        (
+            "A Terminal window for each session. Install Rex to open sessions there instead.",
+            text("Terminal")
+                .key("settings-open-in-only")
+                .font(k.ty.ui)
+                .color(k.c.text_muted),
+        )
     };
-    let mut copy = col().gap(2.0).child(title(k, "Open sessions in")).child(description(k, what));
+    let mut copy = col()
+        .gap(2.0)
+        .child(title(k, "Open sessions in"))
+        .child(description(k, what));
     if v.rex_installed && v.chosen == OpenIn::Rex {
         copy = copy.child(description(k, "To switch Rex to the sandbox's session as it opens, turn on Remote Control in Rex's settings. Otherwise it's in Rex's sidebar.").key("settings-rex-note"));
     }
-    col().child(section(k, "settings-sessions", "Sessions", vec![setting("settings-open-in-row", copy, control)]))
+    col().child(section(
+        k,
+        "settings-sessions",
+        "Sessions",
+        vec![setting("settings-open-in-row", copy, control)],
+    ))
 }
 
 /// Appearance: light, dark or the system's, each a card with a little Pail in it.
 fn appearance<S: 'static>(v: &View<S>, k: &Kit) -> El {
     let pick = v.pick_scheme;
-    let cards = Scheme::ALL.into_iter().fold(row().key("settings-schemes").w_full().gap(12.0), |cards, scheme| {
-        let here = scheme == v.scheme;
-        cards.child(col().key(format!("settings-scheme-{}", scheme.id())).role("radio").label(scheme.label()).checked(here)
-            .grow(1.0).min_w(0.0).padding(8.0).gap(8.0).items_center().radius(10.0)
-            .fill(k.c.layer_01)
-            .border(if here { 2.0 } else { 1.0 }, if here { k.c.border_focus } else { k.c.border_muted })
-            .hover(k.c.hover)
-            .on_press(move |s: &mut S| pick(s, scheme))
-            .child(preview(scheme))
-            .child(text(scheme.label()).font(k.ty.ui).color(if here { k.c.text_base } else { k.c.text_muted })))
-    });
-    col().child(col().key("settings-scheme").w_full().gap(10.0)
-        .child(text("Color scheme").key("heading").font(k.ty.ui_medium).color(k.c.text_base))
-        .child(cards))
+    let cards = Scheme::ALL.into_iter().fold(
+        row().key("settings-schemes").w_full().gap(12.0),
+        |cards, scheme| {
+            let here = scheme == v.scheme;
+            cards.child(
+                col()
+                    .key(format!("settings-scheme-{}", scheme.id()))
+                    .role("radio")
+                    .label(scheme.label())
+                    .checked(here)
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .padding(8.0)
+                    .gap(8.0)
+                    .items_center()
+                    .radius(10.0)
+                    .fill(k.c.layer_01)
+                    .border(
+                        if here { 2.0 } else { 1.0 },
+                        if here {
+                            k.c.border_focus
+                        } else {
+                            k.c.border_muted
+                        },
+                    )
+                    .hover(k.c.hover)
+                    .on_press(move |s: &mut S| pick(s, scheme))
+                    .child(preview(scheme))
+                    .child(text(scheme.label()).font(k.ty.ui).color(if here {
+                        k.c.text_base
+                    } else {
+                        k.c.text_muted
+                    })),
+            )
+        },
+    );
+    col().child(
+        col()
+            .key("settings-scheme")
+            .w_full()
+            .gap(10.0)
+            .child(
+                text("Color scheme")
+                    .key("heading")
+                    .font(k.ty.ui_medium)
+                    .color(k.c.text_base),
+            )
+            .child(cards),
+    )
 }
 
 const PREVIEW: (f32, f32) = (150.0, 88.0);
@@ -325,9 +472,12 @@ fn preview(scheme: Scheme) -> El {
     match scheme {
         Scheme::Light => frame.child(mock(&light.c)),
         Scheme::Dark => frame.child(mock(&dark.c)),
-        Scheme::System => frame.child(mock(&light.c))
-            .child(el().absolute(w / 2.0, 0.0).size(w / 2.0, h).clip_rounded(0.0)
-                .child(mock(&dark.c).absolute(-w / 2.0, 0.0))),
+        Scheme::System => frame.child(mock(&light.c)).child(
+            el().absolute(w / 2.0, 0.0)
+                .size(w / 2.0, h)
+                .clip_rounded(0.0)
+                .child(mock(&dark.c).absolute(-w / 2.0, 0.0)),
+        ),
     }
 }
 
@@ -335,54 +485,110 @@ fn preview(scheme: Scheme) -> El {
 fn mock(c: &Palette) -> El {
     let (w, h) = PREVIEW;
     let side = 34.0;
-    let bar = |x: f32, y: f32, bw: f32, bh: f32, fill: Color| el().absolute(x, y).size(bw, bh).radius(bh / 2.0).fill(fill);
-    let status = |y: f32, dot: Color| row().absolute(5.0, y).gap(3.0).center_y()
-        .child(el().size(3.0, 3.0).radius(1.5).fill(dot))
-        .child(el().size(16.0, 2.5).radius(1.25).fill(c.layer_03));
-    el().size(w, h).fill(c.bg_base)
+    let bar = |x: f32, y: f32, bw: f32, bh: f32, fill: Color| {
+        el().absolute(x, y).size(bw, bh).radius(bh / 2.0).fill(fill)
+    };
+    let status = |y: f32, dot: Color| {
+        row()
+            .absolute(5.0, y)
+            .gap(3.0)
+            .center_y()
+            .child(el().size(3.0, 3.0).radius(1.5).fill(dot))
+            .child(el().size(16.0, 2.5).radius(1.25).fill(c.layer_03))
+    };
+    el().size(w, h)
+        .fill(c.bg_base)
         .child(el().absolute(0.0, 0.0).size(side, h).fill(c.bg_deep))
         .child(el().absolute(side, 0.0).size(1.0, h).fill(c.border_muted))
-        .child(el().absolute(6.0, 8.0).size(side - 12.0, 6.0).radius(3.0).border(1.0, c.border_base))
+        .child(
+            el().absolute(6.0, 8.0)
+                .size(side - 12.0, 6.0)
+                .radius(3.0)
+                .border(1.0, c.border_base),
+        )
         .child(bar(6.0, 20.0, side - 12.0, 5.0, c.layer_03))
         .child(bar(6.0, 29.0, side - 12.0, 5.0, c.layer_03))
         .child(bar(6.0, 38.0, side - 12.0, 5.0, c.layer_03))
         .child(bar(side + 40.0, 10.0, 34.0, 7.0, c.layer_03))
         .child(bar(side + 10.0, 26.0, 46.0, 4.0, c.layer_02))
         .child(bar(side + 10.0, 34.0, 32.0, 4.0, c.layer_02))
-        .child(el().absolute(w - 38.0, 8.0).size(30.0, 32.0).radius(4.0).fill(c.layer_01).border(1.0, c.border_muted)
-            .child(status(5.0, c.success.fg))
-            .child(status(14.0, c.info.fg))
-            .child(status(23.0, c.warning.fg)))
-        .child(row().absolute(side + 8.0, h - 19.0).size(w - side - 16.0, 12.0).px(4.0).center_y().radius(6.0)
-            .fill(c.layer_01).border(1.0, c.border_muted)
-            .child(el().size(24.0, 2.5).radius(1.25).fill(c.layer_03))
-            .child(spacer())
-            .child(el().size(6.0, 6.0).radius(3.0).fill(c.bg_accent)))
+        .child(
+            el().absolute(w - 38.0, 8.0)
+                .size(30.0, 32.0)
+                .radius(4.0)
+                .fill(c.layer_01)
+                .border(1.0, c.border_muted)
+                .child(status(5.0, c.success.fg))
+                .child(status(14.0, c.info.fg))
+                .child(status(23.0, c.warning.fg)),
+        )
+        .child(
+            row()
+                .absolute(side + 8.0, h - 19.0)
+                .size(w - side - 16.0, 12.0)
+                .px(4.0)
+                .center_y()
+                .radius(6.0)
+                .fill(c.layer_01)
+                .border(1.0, c.border_muted)
+                .child(el().size(24.0, 2.5).radius(1.25).fill(c.layer_03))
+                .child(spacer())
+                .child(el().size(6.0, 6.0).radius(3.0).fill(c.bg_accent)),
+        )
 }
 
 /// A titled card of rows with hairlines between them, as T3 Code's and OpenCode's settings
 /// have them.
 pub fn section(k: &Kit, key: &str, heading: &str, rows: Vec<El>) -> El {
     let n = rows.len();
-    let card = rows.into_iter().enumerate().fold(col().key(format!("{key}-card")).w_full().radius(8.0).fill(k.c.layer_01).border(1.0, k.c.border_muted).px(16.0), |card, (i, r)| {
-        let card = card.child(r);
-        if i + 1 < n { card.child(el().w_full().h(1.0).fill(k.c.border_muted)) } else { card }
-    });
-    col().key(key).w_full().gap(10.0)
-        .child(text(heading).key("heading").font(k.ty.ui_medium).color(k.c.text_base))
+    let card = rows.into_iter().enumerate().fold(
+        col()
+            .key(format!("{key}-card"))
+            .w_full()
+            .radius(8.0)
+            .fill(k.c.layer_01)
+            .border(1.0, k.c.border_muted)
+            .px(16.0),
+        |card, (i, r)| {
+            let card = card.child(r);
+            if i + 1 < n {
+                card.child(el().w_full().h(1.0).fill(k.c.border_muted))
+            } else {
+                card
+            }
+        },
+    );
+    col()
+        .key(key)
+        .w_full()
+        .gap(10.0)
+        .child(
+            text(heading)
+                .key("heading")
+                .font(k.ty.ui_medium)
+                .color(k.c.text_base),
+        )
         .child(card)
 }
 
 /// A row of a [`section`]: what it is on the left (`copy`), its control on the right.
 pub fn setting(key: &str, copy: El, control: El) -> El {
-    row().key(key).w_full().py(12.0).gap(16.0).center_y()
+    row()
+        .key(key)
+        .w_full()
+        .py(12.0)
+        .gap(16.0)
+        .center_y()
         .child(copy.grow(1.0).shrink().min_w(0.0))
         .child(control)
 }
 
 /// A row's name.
 pub fn title(k: &Kit, s: impl Into<String>) -> El {
-    text(s.into()).font(k.ty.ui_medium).color(k.c.text_base).wrap()
+    text(s.into())
+        .font(k.ty.ui_medium)
+        .color(k.c.text_base)
+        .wrap()
 }
 
 /// A row's explanation, under its name.
@@ -401,7 +607,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).unwrap();
         let at = base.clone();
-        (base, move |id: &str| Prefs::at(at.join(id).join("prefs.json")))
+        (base, move |id: &str| {
+            Prefs::at(at.join(id).join("prefs.json"))
+        })
     }
 
     #[test]
@@ -421,11 +629,22 @@ mod tests {
         let (base, open) = support("stay");
         OpenIn::Terminal.save(&mut open(OLD_PREFS_ID));
         OpenIn::Rex.save(&mut open(PREFS_ID));
-        assert_eq!(OpenIn::saved(&open_moving(&open), false), OpenIn::Rex, "the new folder wins");
-        assert!(base.join(OLD_PREFS_ID).join("prefs.json").is_file(), "the old one is left alone");
+        assert_eq!(
+            OpenIn::saved(&open_moving(&open), false),
+            OpenIn::Rex,
+            "the new folder wins"
+        );
+        assert!(
+            base.join(OLD_PREFS_ID).join("prefs.json").is_file(),
+            "the old one is left alone"
+        );
 
         std::fs::remove_dir_all(base.join(OLD_PREFS_ID)).unwrap();
-        assert_eq!(OpenIn::saved(&open_moving(&open), false), OpenIn::Rex, "only the new one");
+        assert_eq!(
+            OpenIn::saved(&open_moving(&open), false),
+            OpenIn::Rex,
+            "only the new one"
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 

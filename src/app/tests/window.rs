@@ -15,7 +15,11 @@ fn dragging_the_divider_resizes_the_sidebar_without_resizing_the_window() {
     drag_divider(&mut rt, -60.0);
     assert_eq!(rt.state.sidebar.width(), SIDEBAR_DEFAULT);
     drag_divider(&mut rt, 1000.0);
-    assert_eq!(rt.state.sidebar.width(), SIDEBAR_MAX, "stops at the sidebar's maximum");
+    assert_eq!(
+        rt.state.sidebar.width(),
+        SIDEBAR_MAX,
+        "stops at the sidebar's maximum"
+    );
     assert_layout(&rt, (900.0, 600.0));
 }
 
@@ -34,7 +38,11 @@ fn both_panes_fit_at_the_minimum_window_size() {
     let mut rt = runtime(MIN_WINDOW);
     drag_divider(&mut rt, 1000.0);
     assert_layout(&rt, MIN_WINDOW);
-    assert_eq!(rect(&rt, "main-pane")[2], DETAIL_MIN, "the card keeps its minimum width");
+    assert_eq!(
+        rect(&rt, "main-pane")[2],
+        DETAIL_MIN,
+        "the card keeps its minimum width"
+    );
     drag_divider(&mut rt, -60.0);
     assert_layout(&rt, MIN_WINDOW);
 }
@@ -48,12 +56,32 @@ fn a_long_sandbox_name_truncates_while_its_status_stays_whole() {
     drag_divider(&mut rt, -(SIDEBAR_MAX - SIDEBAR_MIN));
     assert_eq!(rt.state.sidebar.width(), SIDEBAR_MIN);
 
-    for (sidebar_max, name, status) in [(SIDEBAR_MAX, name_wide, status_wide), (SIDEBAR_MIN, rect(&rt, &format!("{LONG_NAME}/label")), rect(&rt, &format!("{LONG_NAME}/sandbox-status")))] {
-        assert!(name[0] + name[2] <= status[0], "the name ends before the status starts");
-        assert!(status[0] + status[2] <= sidebar_max, "the status is inside a {sidebar_max}-point sidebar");
+    for (sidebar_max, name, status) in [
+        (SIDEBAR_MAX, name_wide, status_wide),
+        (
+            SIDEBAR_MIN,
+            rect(&rt, &format!("{LONG_NAME}/label")),
+            rect(&rt, &format!("{LONG_NAME}/sandbox-status")),
+        ),
+    ] {
+        assert!(
+            name[0] + name[2] <= status[0],
+            "the name ends before the status starts"
+        );
+        assert!(
+            status[0] + status[2] <= sidebar_max,
+            "the status is inside a {sidebar_max}-point sidebar"
+        );
     }
-    assert_eq!(rect(&rt, &format!("{LONG_NAME}/sandbox-status"))[2], status_wide[2], "the status keeps its full width");
-    assert!(rect(&rt, &format!("{LONG_NAME}/label"))[2] < name_wide[2], "the name gives up the space");
+    assert_eq!(
+        rect(&rt, &format!("{LONG_NAME}/sandbox-status"))[2],
+        status_wide[2],
+        "the status keeps its full width"
+    );
+    assert!(
+        rect(&rt, &format!("{LONG_NAME}/label"))[2] < name_wide[2],
+        "the name gives up the space"
+    );
 }
 
 #[test]
@@ -66,7 +94,11 @@ fn every_sample_shows_its_whole_status() {
     assert_eq!(rt.state.sidebar.width(), SIDEBAR_MIN);
     for (sb, wide) in samples().iter().zip(wide) {
         let [x, _, w, _] = status(&rt, &sb.name);
-        assert!(x + w <= SIDEBAR_MIN, "{}'s status fits a {SIDEBAR_MIN}-point sidebar", sb.name);
+        assert!(
+            x + w <= SIDEBAR_MIN,
+            "{}'s status fits a {SIDEBAR_MIN}-point sidebar",
+            sb.name
+        );
         assert_eq!(w, wide[2], "{}'s status keeps its full width", sb.name);
     }
 }
@@ -95,7 +127,9 @@ fn arrow_keys_step_through_the_rows_before_anything_has_focus() {
     press(&mut rt, Key::Up);
     press(&mut rt, Key::Up);
     assert_shows(&rt, &samples()[0]);
-    for _ in 0..20 { press(&mut rt, Key::Down); }
+    for _ in 0..20 {
+        press(&mut rt, Key::Down);
+    }
     assert_shows(&rt, samples().last().unwrap());
 }
 
@@ -115,7 +149,10 @@ fn with_nothing_selected_the_card_says_so_and_down_selects_the_first_row() {
     let mut rt = runtime((900.0, 600.0));
     rt.update(|s, _| s.selected = None);
     settle(&mut rt);
-    assert_eq!(text_of(&rt, "detail-empty").as_deref(), Some("No sandbox selected"));
+    assert_eq!(
+        text_of(&rt, "detail-empty").as_deref(),
+        Some("No sandbox selected")
+    );
     press(&mut rt, Key::Down);
     assert_shows(&rt, &samples()[0]);
 }
@@ -124,13 +161,20 @@ fn with_nothing_selected_the_card_says_so_and_down_selects_the_first_row() {
 fn a_sidebar_dragged_shut_comes_back_from_the_toggle_button() {
     let mut rt = runtime((900.0, 600.0));
     drag_divider(&mut rt, -1000.0);
-    assert!(!rt.state.sidebar.is_open(), "dragging well past the minimum closes the sidebar");
+    assert!(
+        !rt.state.sidebar.is_open(),
+        "dragging well past the minimum closes the sidebar"
+    );
 
     let (x, y) = rt.find("sidebar-toggle").unwrap();
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     settle(&mut rt);
     assert!(rt.state.sidebar.is_open());
-    assert_eq!(rt.state.sidebar.width(), SIDEBAR_MIN, "it reopens at the narrowest width it was dragged to");
+    assert_eq!(
+        rt.state.sidebar.width(),
+        SIDEBAR_MIN,
+        "it reopens at the narrowest width it was dragged to"
+    );
     assert_layout(&rt, (900.0, 600.0));
 }
