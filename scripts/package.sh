@@ -6,6 +6,7 @@
 #                               trying the release build on this Mac, or building without a
 #                               Developer ID
 #   scripts/package.sh --debug  the debug app in target/debug, for trying changes from Finder
+#   scripts/package.sh --check  check release prerequisites without building or signing
 #
 # The release app is universal, built for Apple silicon and Intel; rust-toolchain.toml installs
 # both targets. The debug app is built only for this Mac, which is quicker.
@@ -32,10 +33,10 @@ set -eu
 cd "$(dirname "$0")/.."
 
 case "${1:-}" in
-    "") profile=release; id=dev.ryanmerc.Pail; sign=developer-id ;;
+    ""|--check) profile=release; id=dev.ryanmerc.Pail; sign=developer-id ;;
     --local) profile=release; id=dev.ryanmerc.Pail; sign=local ;;
     --debug) profile=debug; id=dev.ryanmerc.Pail.debug; sign=debug ;;
-    *) echo "usage: $0 [--local | --debug]" >&2; exit 2 ;;
+    *) echo "usage: $0 [--local | --debug | --check]" >&2; exit 2 ;;
 esac
 
 if [ "$profile" = release ] && ! command -v cargo-about > /dev/null; then
@@ -66,13 +67,17 @@ if [ "$sign" = developer-id ]; then
         exit 1
     fi
 fi
+if [ "${1:-}" = --check ]; then
+    echo "Packaging tools, Developer ID and notarization profile available."
+    exit 0
+fi
 if [ "$profile" = release ]; then
     # Rust's Intel default is macOS 10.12, Apple silicon's 11.0. Build both for 11.0, the first
     # macOS on Apple silicon, so the two halves of the app agree.
     # Rust keeps source paths in the binary for panic messages; write the home folder as ~, so
     # the app shows no username or folders of the Mac it was built on.
     MACOSX_DEPLOYMENT_TARGET=11.0 RUSTFLAGS="--remap-path-prefix=$HOME=~" \
-        cargo build --release --target aarch64-apple-darwin --target x86_64-apple-darwin
+        cargo build --locked --release --target aarch64-apple-darwin --target x86_64-apple-darwin
     bin=target/universal-apple-darwin/release/pail
     mkdir -p "$(dirname "$bin")"
     lipo -create -output "$bin" target/aarch64-apple-darwin/release/pail target/x86_64-apple-darwin/release/pail

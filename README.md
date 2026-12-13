@@ -46,14 +46,36 @@ rustup installs the pinned toolchain and both macOS targets from `rust-toolchain
 
 ## Releasing
 
-With [cargo-release](https://github.com/crate-ci/cargo-release) and [gh](https://cli.github.com):
+Use [scripts/ship.sh](scripts/ship.sh) on the signing Mac. It ships **GitHub's
+`main`** from a temporary clone. Push the changes you want included first.
+The preview lists included commits and any commits staying local. See the
+[release guide](docs/release.md) for the full procedure and recovery steps.
 
 ```sh
-cargo release patch --execute   # or minor, major: tests, bumps, commits, tags and pushes
-scripts/release.sh              # builds, publishes the GitHub Release, updates the Homebrew cask
+scripts/ship.sh --dry-run minor  # preflight, formatting, Clippy and tests
+scripts/ship.sh minor            # or patch or major. Review the preview and confirm once.
+scripts/ship.sh --resume         # continue after a failed push, CI, packaging or publishing
 ```
 
-`release.toml` and the top of `scripts/release.sh` say what each step does and checks.
+In addition to the build requirements, install [cargo-release](https://github.com/crate-ci/cargo-release)
+and [gh](https://cli.github.com). Git and gh need push access to Pail and the Homebrew tap.
+See [scripts/package.sh](scripts/package.sh) for Developer ID and notarization setup.
+
+After confirmation, the script runs the checks, pushes the version commit and tag
+together, waits for CI on that commit, and signs and notarizes the universal app.
+Approve the macOS Keychain prompt if it appears. The script verifies the draft ZIP
+before publishing, then downloads and verifies the public app before updating the tap.
+Both working directories stay untouched. Fetch the new release when you're ready.
+
+Builds are cached in `target/ship/build`. Keep `target/ship` intact while a release
+is pending. After fixing a failure, use `--resume` in the same checkout. It checks
+the saved commit, tag, and archive digest before continuing. If GitHub's main or
+tag changed, inspect the remote history before proceeding.
+
+The launcher runs a standalone [Rust crate](xtask/Cargo.toml) with its own lockfile.
+Its dependencies stay out of the Pail app. Run `cargo test --locked --manifest-path xtask/Cargo.toml`
+to exercise the release flow with real Git and cargo-release, disposable local
+remotes, and simulated GitHub and signing services.
 
 ## License
 

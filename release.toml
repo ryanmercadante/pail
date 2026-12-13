@@ -1,12 +1,6 @@
-# cargo-release (cargo install --locked cargo-release). A release is two commands:
-#
-#   cargo release patch --execute   # or minor, major, or a version such as 1.0.0
-#   scripts/release.sh
-#
-# The first runs the tests, sets the version in Cargo.toml and Cargo.lock, commits, tags vX.Y.Z
-# and pushes main and the tag; leave out --execute to see what it would do. The second builds the
-# app and publishes the GitHub Release and the Homebrew cask.
+# scripts/ship.sh runs cargo-release in an isolated clone of origin/main.
+# It verifies the version commit before pushing the branch and tag together.
 allow-branch = ["main"]
-pre-release-hook = ["cargo", "test", "--quiet"]
+pre-release-hook = ["cargo", "test", "--locked", "--quiet"]
 pre-release-commit-message = "Release {{version}}"
 tag-message = "Pail {{version}}"
