@@ -111,6 +111,40 @@ fn says_none_and_counts_what_doesnt_show() {
     );
 }
 
+#[test]
+fn toggling_hosts_keeps_the_header_and_fading_rows_in_place() {
+    let mut rt = launch_with(
+        (900.0, 664.0),
+        Backend {
+            policy_log: |_, _| {
+                Ok(Log {
+                    allowed: Vec::new(),
+                    blocked: vec![entry("example.com:443", "Blocked", 1)],
+                })
+            },
+            ..offline()
+        },
+    );
+    wait_until(&mut rt, |s| loaded(s) && s.blocked.get(LONG_NAME).is_some());
+    let toggle = rect(&rt, "toggle-hosts");
+    let host = rect(&rt, "detail-blocked-0");
+    // Reverse mid-collapse, then exercise both complete transitions. The usual
+    // click helper settles the animation and would miss an exiting second header.
+    for (frames, collapsed) in [(5, true), (45, false), (45, true), (45, false)] {
+        let (x, y) = rt.find("toggle-hosts").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        for _ in 0..frames {
+            rt.frame(1.0 / 60.0);
+            assert_eq!(rt.presented("toggle-hosts"), Some((toggle, 1.0)));
+            if let Some((bounds, _)) = rt.presented("detail-blocked-0") {
+                assert_eq!(bounds, host);
+            }
+        }
+        assert_eq!(rt.find("detail-blocked-0").is_none(), collapsed);
+    }
+}
+
 /// Allow… asks which sandboxes, sbx adds the rule, and the host shows as allowed once sbx says so.
 #[test]
 fn allows_a_blocked_host_for_the_sandbox_or_every_one() {

@@ -3,7 +3,7 @@
 //! One no rule allows can be allowed, for the sandbox or every sandbox.
 
 use jiff::Timestamp;
-use rune::{El, col, row, text};
+use rune::{El, col, icon, row, text};
 use rune_kit::{Button, IconButton, IconButtonVariant, Kit, Loader};
 
 use super::harbor;
@@ -29,26 +29,32 @@ pub struct BlockedHosts<'a, S> {
 
 pub fn section<S: 'static>(b: BlockedHosts<S>, k: &Kit) -> El {
     let count = b.list.and_then(|v| v.as_ref().ok()).map(Vec::len);
+    let has_hosts = count.is_some_and(|n| n > 0);
+    // Keep the header and its toggle at the same Rune paths while the list fades.
+    let section = col().key("detail-blocked").w_full().gap(4.0);
     let mut label = harbor::section(k, &harbor::SHIELD, "Blocked hosts", count);
-    if count.is_some_and(|n| n > 0) {
+    if has_hosts {
+        let chevron = k.glyph.chevron_down;
+        let angle = if b.collapsed {
+            -std::f32::consts::FRAC_PI_2
+        } else {
+            0.0
+        };
         label = label.child(rune::spacer()).child(
-            IconButton::new(if b.collapsed {
-                k.glyph.caret_right
-            } else {
-                k.glyph.chevron_down
-            })
-            .variant(IconButtonVariant::GhostMuted)
-            .label("Toggle blocked hosts")
-            .expanded(!b.collapsed)
-            .on_press(b.toggle)
-            .build(k)
-            .key("toggle-hosts"),
+            IconButton::from_el_with(move |ink| icon(chevron, 16.0).color(ink).rotate(angle))
+                .variant(IconButtonVariant::GhostMuted)
+                .label("Toggle blocked hosts")
+                .expanded(!b.collapsed)
+                .on_press(b.toggle)
+                .build(k)
+                .key("toggle-hosts"),
         );
-        if b.collapsed {
-            return label.key("detail-blocked");
-        }
     }
-    let mut body = col().w_full();
+    let section = section.child(label.key("blocked-header"));
+    if has_hosts && b.collapsed {
+        return section;
+    }
+    let mut body = col().key("blocked-body").w_full();
     body = match b.list {
         None => body.child(faint(k, "Checking…".into()).key("detail-blocked-checking")),
         Some(Err(message)) => body.child(
@@ -81,12 +87,7 @@ pub fn section<S: 'static>(b: BlockedHosts<S>, k: &Kit) -> El {
             }))
         }
     };
-    col()
-        .key("detail-blocked")
-        .w_full()
-        .gap(4.0)
-        .child(label)
-        .child(body)
+    section.child(body)
 }
 
 /// One host: its name and Allow…, then why it was refused, how often and when last, or where it
