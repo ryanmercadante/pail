@@ -11,7 +11,7 @@ repository shown.
 
 Used by:
 {{#each used_by}}
-{{#unless (eq crate.name "pail")}}
+{{#unless (or (eq crate.name "pail") (eq crate.name "pail-core"))}}
   {{crate.name}} {{crate.version}}{{#if crate.repository}} ({{{crate.repository}}}){{/if}}
 {{/unless}}
 {{/each}}

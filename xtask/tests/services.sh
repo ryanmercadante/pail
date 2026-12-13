@@ -57,8 +57,25 @@ case "$(basename "$0")" in
     curl)
         test -f "$FIXTURE/published"
         if [ -f "$FIXTURE/corrupt" ]; then echo corrupt >"$5"; else cp "$FIXTURE/asset" "$5"; fi ;;
-    plutil) echo 0.3.0 ;;
+    plutil)
+        if [ "$2" = CFBundleVersion ]; then echo "${TEST_BUILD_VERSION:-0.3.0}"; else echo 0.3.0; fi ;;
     xcrun) if [ "$1" != stapler ]; then exec /usr/bin/xcrun "$@"; fi ;;
-    ditto|codesign|spctl|lipo) echo "$0 $*" >>"$FIXTURE/verified" ;;
+    ditto)
+        resources="$3/Pail.app/Contents/Resources"
+        mkdir -p "$resources"
+        notices="$resources/THIRD_PARTY_NOTICES.txt"
+        cat >"$notices" <<'NOTICES'
+Used by:
+  rune 0.0.1
+  rune-kit 0.0.1
+  serde 1.0.0
+Rune (https://github.com/anomalyco/rune)
+
+MIT License
+# Third-Party Notices
+NOTICES
+        if [ ! -f "$FIXTURE/missing-font" ]; then echo "The Inter Project Authors" >>"$notices"; fi
+        ;;
+    codesign|spctl|lipo) echo "$0 $*" >>"$FIXTURE/verified" ;;
     *) exit 3 ;;
 esac

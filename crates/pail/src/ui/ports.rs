@@ -5,7 +5,7 @@ use rune::{El, Tx, col, icon, row, spacer, text};
 use rune_kit::{Button, ButtonVariant, IconButton, IconButtonVariant, Kit, glyphs};
 
 use super::harbor;
-use crate::sandbox::{Port, Sandbox};
+use pail_core::sandbox::{Port, Sandbox};
 
 /// What the section shows and does.
 pub struct Ports<'a, S> {

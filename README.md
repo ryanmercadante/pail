@@ -31,10 +31,18 @@ Pail is written in Rust with [Rune](https://github.com/anomalyco/rune). You need
 - [cargo-about](https://github.com/EmbarkStudios/cargo-about) for the release app's third-party
   notices: `cargo install --locked --features cli cargo-about@0.9.3`
 
-Then:
+The Cargo workspace has two crates. [pail-core](crates/pail-core) handles sandboxes,
+agents, network policies, environment files and local commands. [pail](crates/pail)
+owns the desktop app, including its state, background tasks and Rune views.
+CI checks the full dependency tree of `pail-core` for Rune, including test and
+build dependencies across all targets and features.
+
+Run these commands from the repository root.
 
 ```sh
-cargo test
+cargo test --locked -p pail-core  # test the core without building Rune
+cargo test --workspace --locked   # test both crates
+cargo run --locked                # launch the desktop app
 scripts/package.sh --local  # the universal release app, signed ad hoc for this Mac, in target/release
 scripts/package.sh --debug  # a debug app in target/debug, for trying changes
 ```

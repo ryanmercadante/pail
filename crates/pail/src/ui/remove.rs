@@ -5,7 +5,7 @@
 use rune::{El, Key, KeyEvent, Mods, TextEdit, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, Callout, Dialog, Field, Kit, Loader, TextInput};
 
-use crate::sandbox::Sandbox;
+use pail_core::sandbox::Sandbox;
 
 /// The sandbox being removed, and the confirmation typed for it.
 pub struct Removal {

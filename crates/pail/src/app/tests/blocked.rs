@@ -1,7 +1,7 @@
 //! The detail card's Blocked hosts: what the selected sandbox's network policy refused it.
 
 use super::*;
-use crate::policy::{Check, Entry, Log, Scope, Standing};
+use pail_core::policy::{Check, Entry, Log, Scope, Standing};
 
 /// A log entry for `host`, `minutes` ago.
 fn entry(host: &str, reason: &str, minutes: i64) -> Entry {

@@ -26,9 +26,10 @@ Choose a bump. From `0.2.0`, `patch` gives `0.2.1`, `minor` gives `0.3.0`, and
 ./scripts/ship.sh --dry-run minor
 ```
 
-The dry run checks credentials, formatting, Clippy and the cargo-release test
-hook without pushing, signing, submitting to Apple or publishing. It still runs
-the checks when there are no new commits. A real release stops in that case.
+The dry run checks credentials and runs formatting, Clippy and the cargo-release
+test hook across both workspace crates. It skips pushing, signing, submitting
+to Apple and publishing. The checks run even when there are no new commits.
+A real release stops in that case.
 See the [README](README.md#releasing) and [packaging script](scripts/package.sh)
 for prerequisites.
 
@@ -44,10 +45,12 @@ When ready, run the same command without `--dry-run`.
    of `PAIL_TAP` or a sibling `homebrew-tap` checkout if available. Otherwise it
    clones the tap directly from GitHub. It checks the Mac and repository
    permissions before asking for confirmation.
-3. Answer `y` to continue. The script runs the checks and
-   prepares a version commit. Only the version entries in the manifest and lockfile
-   may change. It pushes the commit and tag together and waits up to 35 minutes
-   for CI on that exact commit. Avoid pushing other changes to main during a release.
+3. Answer `y` to continue. The script runs the checks and prepares a version
+   commit for `pail`. Only `workspace.package.version` in the root `Cargo.toml`
+   and the `pail` entry in `Cargo.lock` may change. The internal `pail-core` library
+   has no release version. The script pushes the commit and `v<version>` tag
+   together and waits up to 35 minutes for CI on that exact commit.
+   Avoid pushing other changes to main during a release.
 4. Approve the macOS Keychain prompt for `codesign` if it appears. The script
    waits for notarization, verifies the signed ZIP, checks GitHub's draft asset
    digest, publishes the release, and checks the public download before updating
@@ -89,6 +92,21 @@ cargo test --locked --manifest-path xtask/Cargo.toml
 
 The integration tests use Git and cargo-release with disposable local remotes.
 They simulate GitHub, signing, notarization and downloads. They never publish a release.
+
+CI also packages a universal app on each push to `main` and each pull request.
+To run the same check locally with ad hoc signing, use
+
+```sh
+scripts/package.sh --local
+cargo test --locked --manifest-path xtask/Cargo.toml --bin pail-xtask -- --include-ignored
+```
+
+The bundle test needs the app from the first command, so Cargo skips it by
+default. It checks both version fields against `workspace.package.version`,
+verifies the signature and both CPU architectures, compares the bundled
+license with `LICENSE`, and checks the third-party notices for dependency,
+Rune and Inter license entries. The release tool also checks the version,
+signature, architectures and notices in the signed ZIP and public download.
 
 ---
 

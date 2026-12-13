@@ -1,4 +1,4 @@
-# Checks formatting, and runs the tests and clippy, on each push to main and each pull request.
+# Check both crates and build a universal app on pushes to main and pull requests.
 # Pail is a macOS app, so it runs on a macOS runner (Apple silicon); rust-toolchain.toml picks the
 # toolchain.
 name: CI
@@ -39,12 +39,45 @@ jobs:
 
       # rustfmt's defaults; run cargo fmt before committing.
       - name: Format
-        run: cargo fmt --check
+        run: cargo fmt --all --check
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
+      - name: Keep Rune out of pail-core
+        shell: bash
+        run: |
+          tree=$(cargo tree --locked -p pail-core --all-features --target all --prefix none --color never)
+          if grep -E '^rune(-[^ ]+)? v' <<< "$tree"; then
+            echo "::error::pail-core must stay independent of Rune. Move UI dependencies to pail."
+            exit 1
+          fi
+
       - name: Tests
-        run: cargo test --locked
+        run: cargo test --workspace --locked
 
       - name: Clippy
-        run: cargo clippy --locked --all-targets -- -D warnings
+        run: cargo clippy --workspace --locked --all-targets -- -D warnings
+
+  package:
+    name: Verify universal app
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            .
+            xtask
+
+      - name: Build with ad hoc signing
+        run: |
+          cargo install --locked --features cli cargo-about@0.9.3
+          scripts/package.sh --local
+
+      - name: Run release unit tests and inspect the built app
+        run: cargo test --locked --manifest-path xtask/Cargo.toml --bin pail-xtask -- --include-ignored

@@ -2,7 +2,8 @@
 use crate::{Release, github, stable};
 use anyhow::{Context, Result, ensure};
 use semver::Version;
-use std::path::Path;
+use std::{ops::Range, path::Path};
+use toml_edit::Document;
 use xshell::{Shell, cmd};
 
 pub fn remote(sh: &Shell, repo: &Path, expected: &str) -> Result<String> {
@@ -29,16 +30,28 @@ pub fn clone_main(sh: &Shell, url: &str, dest: &Path) -> Result<()> {
     Ok(())
 }
 
-fn manifest_version(manifest: &str) -> Result<Version> {
-    let value = manifest
-        .lines()
-        .find_map(|line| line.strip_prefix("version = \"")?.strip_suffix('"'))
+// Keep the exact location so a dependency with the same version can't be bumped by mistake.
+fn manifest_version(manifest: &str) -> Result<(Version, Range<usize>)> {
+    let doc = Document::parse(manifest).context("Invalid Cargo.toml")?;
+    let package = match doc.get("workspace") {
+        Some(workspace) => workspace.get("package"),
+        // A pending release may predate the workspace.
+        None => doc
+            .get("package")
+            .filter(|p| p.get("name").and_then(|n| n.as_str()) == Some("pail")),
+    };
+    let item = package
+        .and_then(|p| p.get("version"))
         .context("Missing Pail version in Cargo.toml")?;
-    stable(value)
+    let version = stable(
+        item.as_str()
+            .context("Expected a string for Pail's version")?,
+    )?;
+    Ok((version, item.span().context("Missing version location")?))
 }
 
 pub fn version(sh: &Shell) -> Result<Version> {
-    manifest_version(&sh.read_file("Cargo.toml")?)
+    Ok(manifest_version(&sh.read_file("Cargo.toml")?)?.0)
 }
 
 pub fn preview(sh: &Shell, root: &Path, base: &str, current: &Version, tag: &str) -> Result<bool> {
@@ -143,16 +156,20 @@ pub fn check_commit(sh: &Shell, release: &Release) -> Result<()> {
     )
     .quiet()
     .run()?;
-    let old = manifest_version(&cmd!(sh, "git show {base}:Cargo.toml").read()?)?;
-    for (file, prefix) in [("Cargo.toml", ""), ("Cargo.lock", "name = \"pail\"\n")] {
-        let before = cmd!(sh, "git show {base}:{file}").read()?;
-        let line = |v: &Version| format!("{prefix}version = \"{v}\"");
-        let expected = before.replacen(&line(&old), &line(&new), 1);
-        ensure!(
-            expected != before && cmd!(sh, "git show HEAD:{file}").read()? == expected,
-            "Expected only Pail's version to change in {file}"
-        );
-    }
+    let mut manifest = cmd!(sh, "git show {base}:Cargo.toml").read()?;
+    let (old, span) = manifest_version(&manifest)?;
+    manifest.replace_range(span, &format!("\"{new}\""));
+    ensure!(
+        old != new && cmd!(sh, "git show HEAD:Cargo.toml").read()? == manifest,
+        "Expected only Pail's version to change in Cargo.toml"
+    );
+    let lock = cmd!(sh, "git show {base}:Cargo.lock").read()?;
+    let entry = |v: &Version| format!("name = \"pail\"\nversion = \"{v}\"");
+    let expected = lock.replacen(&entry(&old), &entry(&new), 1);
+    ensure!(
+        expected != lock && cmd!(sh, "git show HEAD:Cargo.lock").read()? == expected,
+        "Expected only Pail's version to change in Cargo.lock"
+    );
     Ok(())
 }
 
@@ -165,11 +182,15 @@ pub fn prepare(
 ) -> Result<Option<Release>> {
     check_remote(sh, &base, &tag, None)?;
     github::ensure_unpublished(sh, &tag)?;
-    cmd!(sh, "cargo fmt --check").run()?;
-    cmd!(sh, "cargo clippy --locked --all-targets -- -D warnings").run()?;
+    cmd!(sh, "cargo fmt --all --check").run()?;
+    cmd!(
+        sh,
+        "cargo clippy --workspace --locked --all-targets -- -D warnings"
+    )
+    .run()?;
     // The hook in release.toml runs the tests on both paths.
     let version = &tag[1..];
-    let cargo = cmd!(sh, "cargo release {version} --no-push --no-confirm");
+    let cargo = cmd!(sh, "cargo release -p pail {version} --no-push --no-confirm");
     if dry {
         cargo.run()?;
         return Ok(None);
@@ -187,4 +208,30 @@ pub fn prepare(
     )
     .run()?;
     Ok(Some(release))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_only_the_workspace_version() -> Result<()> {
+        let manifest = r#"[workspace.dependencies.example]
+version = "9.0.0"
+[workspace.package]
+version = "1.2.3" # release
+"#;
+        let (version, span) = manifest_version(manifest)?;
+        assert_eq!(version, Version::new(1, 2, 3));
+        assert_eq!(&manifest[span], "\"1.2.3\"");
+        assert!(manifest_version("[workspace.dependencies.example]\nversion = '9.0.0'").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn accepts_pre_workspace_pail_releases() -> Result<()> {
+        let (version, _) = manifest_version("[package]\nname = 'pail'\nversion = '0.3.0'")?;
+        assert_eq!(version, Version::new(0, 3, 0));
+        Ok(())
+    }
 }

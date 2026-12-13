@@ -4,8 +4,8 @@
 use rune::{El, Tx, row};
 use rune_kit::{Button, Kit, Link};
 
-use crate::cli::sbx::{self, Cli};
 use crate::ui::notice;
+use pail_core::cli::sbx::{self, Cli};
 
 pub fn view<S: 'static>(cli: &Cli, k: &Kit, retry: impl Fn(&mut S, &mut Tx) + 'static) -> El {
     let retry = Button::new("Retry")

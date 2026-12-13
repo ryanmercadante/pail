@@ -77,7 +77,7 @@ if [ "$profile" = release ]; then
     # Rust keeps source paths in the binary for panic messages; write the home folder as ~, so
     # the app shows no username or folders of the Mac it was built on.
     MACOSX_DEPLOYMENT_TARGET=11.0 RUSTFLAGS="--remap-path-prefix=$HOME=~" \
-        cargo build --locked --release --target aarch64-apple-darwin --target x86_64-apple-darwin
+        cargo build --locked -p pail --release --target aarch64-apple-darwin --target x86_64-apple-darwin
     bin=target/universal-apple-darwin/release/pail
     mkdir -p "$(dirname "$bin")"
     lipo -create -output "$bin" target/aarch64-apple-darwin/release/pail target/x86_64-apple-darwin/release/pail
@@ -86,12 +86,14 @@ if [ "$profile" = release ]; then
     lipo "$bin" -verify_arch x86_64
     arch=universal
 else
-    cargo build
+    cargo build --locked -p pail
     bin=target/debug/pail
     arch=$(lipo -archs "$bin" | tr ' ' '-')
 fi
 
-version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+# Read the resolved app version, including inheritance from the workspace.
+version=$(cargo pkgid --locked -p pail)
+version=${version##*[@#]}
 # The oldest macOS the binary runs on: the newest of what each architecture in it says, in
 # LC_BUILD_VERSION or, for targets before 10.14, LC_VERSION_MIN_MACOSX.
 minos=
@@ -124,7 +126,8 @@ if [ ! -f "$app/Contents/Resources/Assets.car" ] || [ ! -f "$app/Contents/Resour
 fi
 if [ "$profile" = release ]; then
     notices=$app/Contents/Resources/THIRD_PARTY_NOTICES.txt
-    cargo about generate --locked -c scripts/notices/about.toml scripts/notices/about.hbs -o "$notices"
+    cargo about generate --locked --manifest-path crates/pail/Cargo.toml \
+        -c scripts/notices/about.toml scripts/notices/about.hbs -o "$notices"
     # Rune's crates don't carry its LICENSE, so cargo-about only finds the MIT template for them.
     # Add the real one, and Rune's notices for what it bundles: the Inter font, cursors and more.
     rune=$(cargo metadata --locked --format-version 1 | grep -o '"manifest_path":"[^"]*/crates/rune/Cargo.toml"' | head -n 1)

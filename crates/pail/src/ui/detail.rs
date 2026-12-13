@@ -1,12 +1,12 @@
 //! The detail card's contents: the selected sandbox's name, status, workspaces, agent and ports,
 //! and the buttons that open its agent, or a shell beside it, in Terminal or Rex, and stop it.
 
-use crate::agent::Agent;
+use pail_core::agent::Agent;
 use rune::{El, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 
-use crate::sandbox::Sandbox;
 use crate::ui::{harbor, status};
+use pail_core::sandbox::Sandbox;
 
 /// Open in Terminal for the card's sandbox: whether it's just been pressed, why it last failed,
 /// and what it does.

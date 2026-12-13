@@ -2244,8 +2244,19 @@ name = "pail"
 version = "0.3.0"
 dependencies = [
  "jiff",
+ "pail-core",
  "rune",
  "rune-kit",
+ "serde",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
+name = "pail-core"
+version = "0.0.0"
+dependencies = [
+ "jiff",
  "serde",
  "serde_json",
  "zeroize",

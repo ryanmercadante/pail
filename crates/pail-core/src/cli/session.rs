@@ -73,7 +73,7 @@ impl Job {
     }
 
     /// The Terminal window's or Rex tab's name.
-    pub fn window(&self) -> &str {
+    pub(super) fn window(&self) -> &str {
         self.window.as_deref().unwrap_or(&self.title)
     }
 }
@@ -85,7 +85,7 @@ pub fn scripts_dir() -> PathBuf {
 
 /// The script for `sandbox`'s agent.
 #[cfg(test)]
-pub fn script(sbx: &Path, sandbox: &Sandbox) -> String {
+fn script(sbx: &Path, sandbox: &Sandbox) -> String {
     job_script(&Job::agent(sbx, sandbox))
 }
 

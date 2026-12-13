@@ -31,12 +31,6 @@ use rune::{
 use rune_kit::shell::{PaneState, Sidebar, SplitView};
 use rune_kit::{IconButton, IconButtonVariant, Kit};
 
-use crate::agent::{Agent, Service};
-use crate::cli::host::{self, Host};
-use crate::cli::{git, rex, sbx, session};
-use crate::env_file;
-use crate::policy;
-use crate::sandbox::{self, Port, Request, Sandbox};
 use crate::ui::{
     accounts, blocked, detail, harbor, inventory, new_sandbox, ports, remove, settings, setup,
     shortcuts, status,
@@ -44,6 +38,12 @@ use crate::ui::{
 use accounts::Accounts;
 use inventory::{Inventory, Trouble};
 use new_sandbox::Draft;
+use pail_core::agent::{Agent, Service};
+use pail_core::cli::host::{self, Host};
+use pail_core::cli::{git, rex, sbx, session};
+use pail_core::env_file;
+use pail_core::policy;
+use pail_core::sandbox::{self, Port, Request, Sandbox};
 use rex::Rex;
 use sbx::Cli;
 use settings::{OpenIn, Page, Scheme};

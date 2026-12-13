@@ -183,11 +183,11 @@ fn create_with(sbx: &Path, request: &Request, timeout: Duration) -> Result<(), S
 
 /// What a create sbx refused for an env file says, in place of what sbx printed, which can repeat
 /// a line of the file, and with it a secret. Pail checks the files first, so this is rare.
-pub const ENV_FILE_REFUSED: &str =
+const ENV_FILE_REFUSED: &str =
     "sbx couldn't read an env file. Check that each line is NAME=value, then try again.";
 
 /// What any other create sbx refused with env files says, in place of what sbx printed.
-pub const CREATE_FAILED_WITH_ENV: &str = "sbx didn't create the sandbox. With env files, Pail doesn't show what sbx said, since it can repeat a line of one.";
+const CREATE_FAILED_WITH_ENV: &str = "sbx didn't create the sandbox. With env files, Pail doesn't show what sbx said, since it can repeat a line of one.";
 
 /// Whether sbx's output is about an env file: `error: read env-file: ...`, as v0.56.0 says it.
 /// Searched as bytes, so no copy of it is left behind to wipe.
@@ -429,7 +429,7 @@ pub fn save_key(sbx: &Path, service: Service, key: &str) -> Result<(), String> {
 }
 
 /// What a failed save says, in place of what sbx printed, which could repeat the key.
-pub fn key_not_saved(service: Service) -> String {
+fn key_not_saved(service: Service) -> String {
     format!(
         "sbx didn't save the key. Check that it's an {} API key, then try again.",
         service.label()

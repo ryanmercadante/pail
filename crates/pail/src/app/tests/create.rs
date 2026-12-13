@@ -923,8 +923,8 @@ fn env_files_show_their_names_never_their_values_and_go_to_sbx_by_path() {
         text_of(&rt, "new-command/content/value"),
         Some(format!(
             "sbx create --name {name} --env-file {} codex {}",
-            crate::cli::shell::quoted(env.to_str().unwrap()),
-            crate::cli::shell::quoted(dir.to_str().unwrap())
+            pail_core::cli::shell::quoted(env.to_str().unwrap()),
+            pail_core::cli::shell::quoted(dir.to_str().unwrap())
         ))
     );
 

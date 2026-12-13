@@ -123,7 +123,7 @@ fn open_with(rex: &Path, job: &Job, timeout: Duration) -> Result<String, String>
 
 /// Ends `session`, one [`open`] made or added to, once it has no tabs left, as happens when its
 /// sandbox stops and the agents in it exit. A session still showing something, such as a shell
-/// opened beside the agent, stays, and so does one whose tabs don't close within [`CLOSING`].
+/// opened beside the agent, stays, and so does one whose tabs don't close before the timeout.
 pub fn close_if_empty(rex: &Path, session: &str) -> Result<(), String> {
     close_with(rex, session, TIMEOUT, CLOSING)
 }

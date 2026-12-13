@@ -4,7 +4,7 @@
 
 pub mod git;
 pub mod host;
-pub mod process;
+mod process;
 pub mod rex;
 pub mod sbx;
 pub mod session;

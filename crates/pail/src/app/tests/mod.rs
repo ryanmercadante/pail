@@ -13,8 +13,8 @@ mod recovery;
 mod window;
 
 use super::*;
-use crate::agent::Agent;
 use crate::ui::accounts::Account;
+use pail_core::agent::Agent;
 use rune::{Env, Runtime};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -43,13 +43,13 @@ fn offline() -> Backend {
         list: list_samples,
         create: create_ok,
         is_repo: |_| false,
-        env_file: crate::env_file::check,
+        env_file: pail_core::env_file::check,
         host: || SAMPLE_HOST,
         stop: |_, _| Ok(()),
         remove: |_, _| Ok(()),
         ports: |_, _| Ok(Vec::new()),
-        policy_log: |_, _| Ok(crate::policy::Log::default()),
-        policy_check: |_, _, _| Ok(crate::policy::Check::default()),
+        policy_log: |_, _| Ok(pail_core::policy::Log::default()),
+        policy_check: |_, _, _| Ok(pail_core::policy::Check::default()),
         allow_host: |_, _, _, _| Ok(()),
         publish: |_, _, _| Ok(()),
         unpublish: |_, _, _| Ok(()),

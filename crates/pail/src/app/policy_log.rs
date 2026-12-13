@@ -3,7 +3,7 @@
 //! after each listing. Allow adds a rule for one, with `sbx policy allow`.
 
 use super::*;
-use crate::policy::{Blocked, Scope, Standing};
+use pail_core::policy::{Blocked, Scope, Standing};
 
 /// Asks sbx for the selected sandbox's blocked hosts, in place of any listing still out, as on
 /// selecting it and after an Allow.

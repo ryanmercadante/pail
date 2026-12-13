@@ -18,7 +18,7 @@ fn open_in_terminal_runs_sbx_for_the_selected_sandbox() {
     );
     assert_eq!(
         std::fs::read_to_string(&script).unwrap(),
-        session::script(sbx, &samples()[0])
+        session::job_script(&session::Job::agent(sbx, &samples()[0]))
     );
 
     // A stopped one, which sbx run starts.

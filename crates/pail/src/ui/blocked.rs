@@ -7,7 +7,7 @@ use rune::{El, col, icon, row, text};
 use rune_kit::{Button, IconButton, IconButtonVariant, Kit, Loader};
 
 use super::harbor;
-use crate::policy::{self, Blocked, Standing};
+use pail_core::policy::{self, Blocked, Standing};
 
 /// What the section shows and does.
 pub struct BlockedHosts<'a, S> {

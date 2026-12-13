@@ -12,12 +12,12 @@ use rune_kit::{
 };
 
 use super::harbor;
-use crate::agent::{Agent, Service};
-use crate::cli::host::Host;
-use crate::cli::shell::quoted;
-use crate::env_file::Summary;
-use crate::sandbox::{Folder, Request, Sandbox};
 use crate::ui::accounts::{Account, Accounts};
+use pail_core::agent::{Agent, Service};
+use pail_core::cli::host::Host;
+use pail_core::cli::shell::quoted;
+use pail_core::env_file::Summary;
+use pail_core::sandbox::{Folder, Request, Sandbox};
 
 /// The form's contents. The app keeps one while the form is up.
 #[derive(Default)]

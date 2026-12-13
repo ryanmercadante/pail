@@ -62,7 +62,7 @@ pub(super) const SCENES: &[Scene] = &[
         s.accounts = Accounts::Known(sbx::Accounts::from([(Service::OpenAi, "oauth".into())]));
         let draft = new_form(s);
         draft.choose("/Users/dev/code/My Website".into());
-        draft.pick_agent(crate::agent::Agent::Claude);
+        draft.pick_agent(pail_core::agent::Agent::Claude);
     }),
     ("settings-anthropic-key", |s| {
         sample_scene(s, None);

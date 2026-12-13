@@ -6,9 +6,9 @@ use std::path::Path;
 use rune::{El, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, Kit};
 
-use crate::cli::session::Job;
-use crate::sandbox::Sandbox;
 use crate::ui::notice;
+use pail_core::cli::session::Job;
+use pail_core::sandbox::Sandbox;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Inventory {

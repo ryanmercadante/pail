@@ -1,0 +1,19 @@
+[package]
+name = "pail"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+pail-core = { path = "../pail-core" }
+jiff.workspace = true
+serde.workspace = true
+zeroize.workspace = true
+# Keep the Rune patches in the root manifest on this same revision.
+# native-file-dialog enables the macOS folder picker in New Sandbox.
+rune = { git = "https://github.com/anomalyco/rune", rev = "ed22520387e61be26f0c631ce08f2087a2ea3e75", features = ["native-file-dialog"] }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "ed22520387e61be26f0c631ce08f2087a2ea3e75" }
+
+[dev-dependencies]
+serde_json.workspace = true

@@ -6,10 +6,10 @@
 use rune::{El, Key, KeyEvent, Mods, TextEdit, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, Kit, Loader, TextInput};
 
-use crate::agent::Service;
-use crate::cli::sbx;
-use crate::cli::session::Job;
 use crate::ui::settings;
+use pail_core::agent::Service;
+use pail_core::cli::sbx;
+use pail_core::cli::session::Job;
 
 /// Every service's account, as sbx last reported them. One `sbx secret ls` answers for all.
 #[derive(Clone, Debug, PartialEq)]
