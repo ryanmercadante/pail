@@ -49,7 +49,7 @@ rustup installs the pinned toolchain and both macOS targets from `rust-toolchain
 Use [scripts/ship.sh](scripts/ship.sh) on the signing Mac. It ships **GitHub's
 `main`** from a temporary clone. Push the changes you want included first.
 The preview lists included commits and any commits staying local. See the
-[release guide](docs/release.md) for the full procedure and recovery steps.
+[release guide](RELEASING.md) for the full procedure and recovery steps.
 
 ```sh
 scripts/ship.sh --dry-run minor  # preflight, formatting, Clippy and tests

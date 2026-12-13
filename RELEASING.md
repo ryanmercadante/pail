@@ -2,8 +2,8 @@
 
 ## Release with Rust xtask
 
-Run [scripts/ship.sh](../scripts/ship.sh) from the repository root on the signing
-Mac. It runs the [Rust release tool](../xtask/Cargo.toml). The
+Run [scripts/ship.sh](scripts/ship.sh) from the repository root on the signing
+Mac. It runs the [Rust release tool](xtask/Cargo.toml). The
 [manual procedure](#manual-release) records how we shipped v0.2.0.
 
 **The release source is GitHub's `main`.** The launcher runs locally, but builds
@@ -29,7 +29,7 @@ Choose a bump. From `0.2.0`, `patch` gives `0.2.1`, `minor` gives `0.3.0`, and
 The dry run checks credentials, formatting, Clippy and the cargo-release test
 hook without pushing, signing, submitting to Apple or publishing. It still runs
 the checks when there are no new commits. A real release stops in that case.
-See the [README](../README.md#releasing) and [packaging script](../scripts/package.sh)
+See the [README](README.md#releasing) and [packaging script](scripts/package.sh)
 for prerequisites.
 
 When ready, run the same command without `--dry-run`.
@@ -143,16 +143,16 @@ test "$(git rev-parse HEAD)" = "$base"
 git status -sb
 ```
 
-Both [release.toml](../release.toml) and the publishing script require a branch
+Both [release.toml](release.toml) and the publishing script require a branch
 named `main`. The temporary clone gives the release its own `main` and leaves the
 original checkout and its local commits alone.
 
 ### 3. Check the Mac and the Homebrew tap
 
-Use Xcode 26 or later, the [pinned Rust toolchain](../rust-toolchain.toml), and
+Use Xcode 26 or later, the [pinned Rust toolchain](rust-toolchain.toml), and
 GitHub access to push both Pail and `ryanmercadante/homebrew-tap`. We used
 `cargo-release` 1.1.7 and `cargo-about` 0.9.3. See the
-[packaging script](../scripts/package.sh) for certificate and Keychain setup.
+[packaging script](scripts/package.sh) for certificate and Keychain setup.
 
 ```sh
 export PAIL_TAP="$repo/../homebrew-tap"
