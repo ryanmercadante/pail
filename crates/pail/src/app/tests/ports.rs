@@ -374,17 +374,18 @@ fn a_slow_port_listing_answers_and_keeps_whats_typed() {
 #[test]
 fn publish_dismisses_if_a_refresh_replaces_or_stops_the_sandbox() {
     let (fake, backend) = fake_backend!(FAKE);
-    let mut rt = with_ports(backend);
-    let mut list = samples();
-    for stop in [false, true] {
+    let changes: [fn(&mut Sandbox); 3] = [
+        |sb| sb.created_at = "replacement".into(),
+        |sb| sb.id = "new-id".into(),
+        |sb| sb.status = "stopped".into(),
+    ];
+    for change in changes {
+        let mut rt = with_ports(backend);
         type_port(&mut rt, "443");
-        if stop {
-            list[0].status = "stopped".into()
-        } else {
-            list[0].created_at = "replacement".into()
-        }
+        let mut list = samples();
+        change(&mut list[0]);
         rt.update(|s, _| {
-            listed(s, (s.listings.current(), Ok(list.clone())));
+            listed(s, (s.listings.current(), Ok(list)));
         });
         settle(&mut rt);
         assert!(rt.find("detail-port-publish").is_none());

@@ -127,7 +127,7 @@ pub(super) fn listed(
         incoming
             .sandboxes()
             .iter()
-            .any(|new| new.name == old.name && new.created_at == old.created_at)
+            .any(|new| new.same_instance(old))
     });
     s.inventory = incoming;
     let previous = s.selected.take();

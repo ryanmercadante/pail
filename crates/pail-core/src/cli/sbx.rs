@@ -131,11 +131,7 @@ fn version(path: PathBuf, timeout: Duration) -> Cli {
 
 /// Every sandbox `sbx` knows, in the order it lists them; empty when there are none.
 pub fn list(sbx: &Path) -> Result<Vec<Sandbox>, String> {
-    list_with(sbx, TIMEOUT)
-}
-
-fn list_with(sbx: &Path, timeout: Duration) -> Result<Vec<Sandbox>, String> {
-    let out = match run(sbx, &["ls", "--json"], timeout) {
+    let out = match run(sbx, &["ls", "--json"], TIMEOUT) {
         Ok(out) if out.status.success() => out,
         Ok(out) => return Err(failure(&out)),
         Err(e) => return Err(not_run(sbx, e)),
@@ -514,6 +510,7 @@ mod tests {
     use super::*;
     use crate::cli::process::FAILURE_LINES;
     use crate::sandbox::Folder;
+    use crate::source::{Local, SandboxSource};
     use std::ffi::OsString;
     use std::time::Instant;
 
@@ -819,6 +816,7 @@ mod tests {
     #[test]
     fn parses_the_installed_clis_list() {
         let want = Sandbox {
+            id: "f192992b-6e59-45bf-a879-a9c8b3dd71c5".into(),
             name: "opencode-learn-ai-coding-starter".into(),
             status: "stopped".into(),
             agent: "opencode".into(),
@@ -864,7 +862,7 @@ mod tests {
     #[test]
     fn missing_or_null_fields_read_as_empty_and_unknown_ones_are_ignored() {
         let got = parse_list(
-            br#"[{"name":"a","workspaces":null,"agent":null,"detached":true,"ports":[8080]}]"#,
+            br#"[{"name":"a","id":null,"workspaces":null,"agent":null,"detached":true,"ports":[8080]}]"#,
         )
         .unwrap();
         assert_eq!(
@@ -895,7 +893,10 @@ mod tests {
             "#!/bin/sh\n[ \"$1\" = --no-input ] && [ \"$2\" = ls ] && [ \"$3\" = --json ] && [ $# -eq 3 ] || exit 3\ncat <<'EOF'\n{LS_ONE}\nEOF\n"
         );
         let sbx = d.file("bin dir", "sbx", &script, 0o755);
-        assert_eq!(list_with(&sbx, TIMEOUT).unwrap().len(), 1);
+        assert_eq!(
+            Local { sbx: &sbx }.list().unwrap(),
+            parse_list(LS_ONE.as_bytes()).unwrap()
+        );
 
         let broken = d.file(
             "broken",
@@ -904,11 +905,11 @@ mod tests {
             0o755,
         );
         assert_eq!(
-            list_with(&broken, TIMEOUT),
+            Local { sbx: &broken }.list(),
             Err("You are not signed in. Run: sbx login".into())
         );
         let garbled = d.file("garbled", "sbx", "#!/bin/sh\necho 'NAME  STATUS'\n", 0o755);
-        let message = list_with(&garbled, TIMEOUT).unwrap_err();
+        let message = Local { sbx: &garbled }.list().unwrap_err();
         assert!(
             message.starts_with("`sbx ls --json` printed something Pail doesn't understand")
                 && message.ends_with("NAME  STATUS"),

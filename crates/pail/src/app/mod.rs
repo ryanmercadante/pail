@@ -44,6 +44,7 @@ use pail_core::cli::{git, rex, sbx, session};
 use pail_core::env_file;
 use pail_core::policy;
 use pail_core::sandbox::{self, Port, Request, Sandbox};
+use pail_core::source::{Local, SandboxSource};
 use rex::Rex;
 use sbx::Cli;
 use settings::{OpenIn, Page, Scheme};
@@ -108,7 +109,7 @@ struct Backend {
 
 const SBX: Backend = Backend {
     check: sbx::check,
-    list: sbx::list,
+    list: |path| Local { sbx: path }.list(),
     create: sbx::create,
     is_repo: git::is_repo,
     env_file: env_file::check,

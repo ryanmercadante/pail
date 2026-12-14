@@ -6,11 +6,14 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Deserializer};
 
-/// One entry of `sbx ls --json`. Fields Pail doesn't use yet (`id`, `mounts`, `last_used_at`) are
+/// One entry of `sbx ls --json`. Fields Pail doesn't use yet (`mounts`, `last_used_at`) are
 /// ignored, and missing or `null` ones read as empty, so a newer `sbx` adding or dropping fields
 /// still lists.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 pub struct Sandbox {
+    /// Provider ID, unique within its source. Older listings may omit it.
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub id: String,
     pub name: String,
     /// As `sbx` spells it: `running`, `stopped`, ...
     #[serde(default, deserialize_with = "null_as_empty")]
@@ -32,6 +35,11 @@ pub struct Sandbox {
 }
 
 impl Sandbox {
+    /// Compare two listings from the same source. A reused name can refer to a new sandbox.
+    pub fn same_instance(&self, other: &Self) -> bool {
+        self.name == other.name && self.id == other.id && self.created_at == other.created_at
+    }
+
     /// The workspaces as people should read them: `/docs (read-only)` for `/docs:ro`.
     pub fn folders(&self) -> Vec<String> {
         self.workspaces
@@ -218,6 +226,7 @@ pub fn sample_ports(name: &str) -> Vec<Port> {
 /// the sidebar, one sandbox has two workspaces, the second read-only, and one has none.
 pub fn samples() -> Vec<Sandbox> {
     let sample = |name: &str, status: &str, agent: &str, workspaces: &[&str]| Sandbox {
+        id: String::new(),
         name: name.into(),
         status: status.into(),
         agent: agent.into(),
