@@ -510,6 +510,14 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 close: close_settings,
             },
             section,
+            crate::ui::cloud::page(
+                &k,
+                s.cloud.enabled,
+                s.cloud.loading || matches!(s.cli, Cli::Checking),
+                &s.cloud.snapshot,
+                cloud::toggle,
+                cloud::retry,
+            ),
             &k,
             &mut layer,
         );

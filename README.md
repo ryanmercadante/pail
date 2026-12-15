@@ -9,6 +9,17 @@ in two clicks.
 Pail runs `sbx` for you; your sandboxes, and the agents' sign-ins, stay with `sbx`. API keys go
 to `sbx` directly, and Pail never stores them.
 
+### Docker Cloud preview
+
+Open **Settings → Docker Cloud** and turn on **Show cloud sandboxes** to see a
+read-only list for the account signed in through `sbx`. This is off by default.
+Pail runs `sbx --cloud ls --json` when you open or refresh that page, including
+when you return to the window. Closing the page clears its results. Sandbox
+actions in the main window still apply only to this Mac.
+
+If access fails, check the [Docker Cloud prerequisites](https://docs.docker.com/ai/sandboxes/cloud/)
+and try `sbx --cloud ls --json` in Terminal. A cloud failure leaves the local list usable.
+
 ## Install
 
 With [Homebrew](https://brew.sh), which installs `sbx` too:

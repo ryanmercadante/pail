@@ -1,7 +1,7 @@
 //! Pail's settings, kept with `rune::prefs` in Application Support, and the Settings dialog
 //! (Pail ▸ Settings…, ⌘,): a sidebar of pages, General (which app Open opens sessions in),
 //! Appearance (light, dark or the system's) and Accounts (the accounts agents sign in with,
-//! [`crate::ui::accounts`]), each a card of rows with their controls on the right.
+//! [`crate::ui::accounts`]), Docker Cloud and Shortcuts.
 
 use super::harbor;
 use rune::prefs::Prefs;
@@ -160,14 +160,16 @@ pub enum Page {
     General,
     Appearance,
     Accounts,
+    Cloud,
     Shortcuts,
 }
 
 impl Page {
-    const ALL: [Page; 4] = [
+    const ALL: [Page; 5] = [
         Page::General,
         Page::Appearance,
         Page::Accounts,
+        Page::Cloud,
         Page::Shortcuts,
     ];
 
@@ -176,6 +178,7 @@ impl Page {
             Page::General => "General",
             Page::Appearance => "Appearance",
             Page::Accounts => "Accounts",
+            Page::Cloud => "Docker Cloud",
             Page::Shortcuts => "Shortcuts",
         }
     }
@@ -185,6 +188,7 @@ impl Page {
             Page::General => "general",
             Page::Appearance => "appearance",
             Page::Accounts => "accounts",
+            Page::Cloud => "cloud",
             Page::Shortcuts => "shortcuts",
         }
     }
@@ -194,6 +198,7 @@ impl Page {
             Page::General => &GENERAL_ICON,
             Page::Appearance => &APPEARANCE_ICON,
             Page::Accounts => &ACCOUNTS_ICON,
+            Page::Cloud => &CLOUD_ICON,
             Page::Shortcuts => &SHORTCUTS_ICON,
         }
     }
@@ -215,6 +220,12 @@ static ACCOUNTS_ICON: Icon = Icon {
     name: "pail-settings-accounts",
     view: 16.0,
     body: r#"<circle cx="8" cy="5.5" r="2.75" stroke="currentColor"/><path d="M2.75 13.5c.6-2.4 2.7-4 5.25-4s4.65 1.6 5.25 4" stroke="currentColor" stroke-linecap="round"/>"#,
+};
+
+static CLOUD_ICON: Icon = Icon {
+    name: "pail-settings-cloud",
+    view: 16.0,
+    body: r#"<path d="M4.5 12.5a3 3 0 0 1-.5-5.96 4.25 4.25 0 0 1 8.4.6 2.7 2.7 0 0 1-.6 5.36Z" stroke="currentColor" stroke-linejoin="round"/>"#,
 };
 
 static SHORTCUTS_ICON: Icon = Icon {
@@ -241,8 +252,8 @@ pub struct View<S> {
     pub close: fn(&mut S),
 }
 
-/// The Settings dialog on `layer`, showing `v.page`. `accounts` is the Accounts page.
-pub fn dialog<S: 'static>(v: View<S>, accounts: El, k: &Kit, layer: &mut Vec<El>) {
+/// The Settings dialog on `layer`, showing `v.page`.
+pub fn dialog<S: 'static>(v: View<S>, accounts: El, cloud: El, k: &Kit, layer: &mut Vec<El>) {
     let go = v.go;
     let nav = Page::ALL.into_iter().fold(
         col()
@@ -320,6 +331,7 @@ pub fn dialog<S: 'static>(v: View<S>, accounts: El, k: &Kit, layer: &mut Vec<El>
         Page::General => general(&v, k),
         Page::Appearance => appearance(&v, k),
         Page::Accounts => accounts,
+        Page::Cloud => cloud,
         Page::Shortcuts => crate::ui::shortcuts::page(k),
     };
     let content = col()

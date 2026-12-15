@@ -148,6 +148,78 @@ fn parse_list(json: &[u8]) -> serde_json::Result<Vec<Sandbox>> {
     Ok(serde_json::from_slice::<Option<Vec<Sandbox>>>(json)?.unwrap_or_default())
 }
 
+/// Cloud access is explicit on every call. Never retry this as a local listing.
+pub(crate) fn list_cloud(sbx: &Path) -> Result<Vec<Sandbox>, String> {
+    let out = run(sbx, &["--cloud", "ls", "--json"], TIMEOUT).map_err(|e| not_run(sbx, e))?;
+    if !out.status.success() {
+        // Cloud errors can include account details and server response bodies.
+        let why = failure(&out).to_ascii_lowercase();
+        let message = if why.contains("subscription") {
+            "Cloud access requires a Docker Agentic Platform subscription. Run sbx login with a subscribed account."
+        } else if [
+            "not signed in",
+            "unauthorized",
+            "unauthenticated",
+            "sbx login",
+            "not logged in",
+        ]
+        .iter()
+        .any(|s| why.contains(s))
+        {
+            "Sign in to Docker with sbx login in Terminal, then retry."
+        } else if why.contains("unknown flag") && why.contains("--cloud") {
+            "Update Docker Sandboxes to a version that supports --cloud."
+        } else {
+            "Docker Cloud is unavailable. Check your connection or run sbx --cloud ls in Terminal."
+        };
+        return Err(message.into());
+    }
+    parse_cloud_list(&out.stdout).map_err(|()| {
+        "Pail couldn't read the Docker Cloud list. Check sbx --cloud ls --json in Terminal.".into()
+    })
+}
+
+/// Read just the cloud summary. A remote workspace is never a path on this Mac.
+/// Reject a partial or ambiguous list rather than reporting it as an empty account.
+fn parse_cloud_list(json: &[u8]) -> Result<Vec<Sandbox>, ()> {
+    #[derive(serde::Deserialize)]
+    struct Summary {
+        id: String,
+        name: Option<String>,
+        status: String,
+        agent: Option<String>,
+        created_at: Option<String>,
+    }
+    if json.trim_ascii().is_empty() {
+        return Ok(Vec::new());
+    }
+    let rows = serde_json::from_slice::<Option<Vec<Summary>>>(json)
+        .map_err(|_| ())?
+        .unwrap_or_default();
+    let mut ids = std::collections::BTreeSet::new();
+    rows.into_iter()
+        .map(|row| {
+            if row.id.trim().is_empty()
+                || row.status.trim().is_empty()
+                || !ids.insert(row.id.clone())
+            {
+                return Err(());
+            }
+            Ok(Sandbox {
+                name: row
+                    .name
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| row.id.clone()),
+                id: row.id,
+                status: row.status,
+                agent: row.agent.unwrap_or_default(),
+                created_at: row.created_at.unwrap_or_default(),
+                ..Sandbox::default()
+            })
+        })
+        .collect()
+}
+
 /// Creates the sandbox `request` describes: its agent on its workspace, with any extra folders.
 pub fn create(sbx: &Path, request: &Request) -> Result<(), String> {
     create_with(sbx, request, CREATE_TIMEOUT)
@@ -510,7 +582,7 @@ mod tests {
     use super::*;
     use crate::cli::process::FAILURE_LINES;
     use crate::sandbox::Folder;
-    use crate::source::{Local, SandboxSource};
+    use crate::source::{DockerCloud, Inventory, Listing, Local, SandboxSource};
     use std::ffi::OsString;
     use std::time::Instant;
 
@@ -915,6 +987,83 @@ mod tests {
                 && message.ends_with("NAME  STATUS"),
             "{message}"
         );
+    }
+
+    #[test]
+    fn cloud_and_local_use_distinct_commands_and_inventory_keys() {
+        let d = Dir::new("cloud-list");
+        let script = r#"#!/bin/sh
+case "$*" in
+  "--no-input ls --json")
+    echo '[{"name":"build","id":"local-id","status":"stopped","workspaces":["/repo"]}]' ;;
+  "--no-input --cloud ls --json")
+    echo '[{"name":"build","id":"sbx_123","status":"running","agent":"codex","workspaces":["/remote"]},{"id":"sbx_456","name":null,"agent":null,"status":"stopped"}]' ;;
+  *) exit 3 ;;
+esac
+"#;
+        let sbx = d.file("bin", "sbx", script, 0o755);
+        let local = Local { sbx: &sbx };
+        let cloud = DockerCloud { sbx: &sbx };
+        let mut inventory = Inventory::default();
+        inventory.apply(Listing::read(&local));
+        inventory.apply(Listing::read(&cloud));
+        let rows = &inventory.snapshot(cloud.id()).unwrap().sandboxes;
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].id, "sbx_123");
+        assert_eq!(rows[0].name, "build");
+        assert_eq!(rows[0].agent, "codex");
+        assert_eq!(rows[0].status, "running");
+        assert!(rows[0].workspaces.is_empty());
+        assert_eq!(rows[1].name, "sbx_456");
+        assert_eq!(inventory.live().count(), 3);
+        assert_eq!(
+            inventory.snapshot(local.id()).unwrap().sandboxes[0].workspaces,
+            ["/repo"]
+        );
+    }
+
+    #[test]
+    fn empty_cloud_lists_and_unrecognized_responses_are_different() {
+        for empty in ["[]", "null", "", "  \n"] {
+            assert_eq!(parse_cloud_list(empty.as_bytes()), Ok(vec![]));
+        }
+        for bad in [
+            "not json",
+            "{}",
+            r#"[{"name":"x","status":"running"}]"#,
+            r#"[{"id":"sbx_a","status":"running"},{"id":"sbx_a","status":"stopped"}]"#,
+            r#"[{"id":"sbx_a","status":"running"},{"id":"sbx_b"}]"#,
+        ] {
+            assert!(parse_cloud_list(bad.as_bytes()).is_err());
+        }
+    }
+
+    #[test]
+    fn cloud_failures_never_retry_locally_or_echo_private_output() {
+        let d = Dir::new("cloud-errors");
+        for (i, (reason, expected)) in [
+            ("not signed in", "sbx login"),
+            (
+                "Cloud sandboxes require a Docker Agentic Platform subscription. sbx login",
+                "subscription",
+            ),
+            ("connection refused", "unavailable"),
+            ("unknown flag: --cloud", "Update Docker Sandboxes"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let script = format!(
+                "#!/bin/sh\n[ \"$*\" = '--no-input --cloud ls --json' ] || exit 0\necho '{reason} private-value' >&2\nexit 1\n"
+            );
+            let sbx = d.file(&i.to_string(), "sbx", &script, 0o755);
+            let error = DockerCloud { sbx: &sbx }.list().unwrap_err();
+            assert!(error.contains(expected), "{error}");
+            assert!(!error.contains("private-value"));
+        }
+        let sbx = d.file("invalid", "sbx", "#!/bin/sh\necho 'private-value'\n", 0o755);
+        let error = DockerCloud { sbx: &sbx }.list().unwrap_err();
+        assert!(!error.contains("private-value"));
     }
 
     #[test]

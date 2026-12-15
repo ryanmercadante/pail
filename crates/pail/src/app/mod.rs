@@ -5,6 +5,7 @@
 mod about;
 mod account;
 mod actions;
+mod cloud;
 mod create;
 mod latest;
 mod listing;
@@ -44,7 +45,7 @@ use pail_core::cli::{git, rex, sbx, session};
 use pail_core::env_file;
 use pail_core::policy;
 use pail_core::sandbox::{self, Port, Request, Sandbox};
-use pail_core::source::{Local, SandboxSource};
+use pail_core::source::{DockerCloud, Local, SandboxSource};
 use rex::Rex;
 use sbx::Cli;
 use settings::{OpenIn, Page, Scheme};
@@ -67,6 +68,7 @@ use view::*;
 struct Backend {
     check: fn() -> Cli,
     list: fn(&Path) -> Result<Vec<Sandbox>, String>,
+    list_cloud: fn(&Path) -> Result<Vec<Sandbox>, String>,
     /// `sbx create`, for the request.
     create: fn(&Path, &Request) -> Result<(), String>,
     /// Whether a folder is a Git repository, which clone mode needs.
@@ -110,6 +112,7 @@ struct Backend {
 const SBX: Backend = Backend {
     check: sbx::check,
     list: |path| Local { sbx: path }.list(),
+    list_cloud: |path| DockerCloud { sbx: path }.list(),
     create: sbx::create,
     is_repo: git::is_repo,
     env_file: env_file::check,
@@ -140,6 +143,7 @@ struct State {
     selected: Option<String>,
     cli: Cli,
     inventory: Inventory,
+    cloud: cloud::Cloud,
     /// Fences background answers: only the latest check's or listing's answer lands, so a slow
     /// older `sbx ls` can't overwrite a newer one.
     checks: Seq,
@@ -391,6 +395,7 @@ fn app_with(backend: Backend) -> rune::App<State> {
                 selected: None,
                 cli: Cli::Checking,
                 inventory: Inventory::Loading,
+                cloud: cloud::Cloud::saved(&prefs),
                 checks: Seq::default(),
                 listings: Seq::default(),
                 listing: false,

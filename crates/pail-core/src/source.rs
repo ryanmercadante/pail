@@ -31,6 +31,21 @@ impl SandboxSource for Local<'_> {
     }
 }
 
+/// The account currently signed in through sbx. Listing is the only cloud operation.
+pub struct DockerCloud<'a> {
+    pub sbx: &'a Path,
+}
+
+impl SandboxSource for DockerCloud<'_> {
+    fn id(&self) -> &str {
+        "docker-cloud"
+    }
+
+    fn list(&self) -> Result<Vec<Sandbox>, String> {
+        sbx::list_cloud(self.sbx)
+    }
+}
+
 /// An owned answer so the source can go out of scope before the client receives it.
 pub struct Listing {
     source: String,
@@ -56,6 +71,20 @@ pub struct Snapshot {
     pub error: Option<String>,
 }
 
+impl Snapshot {
+    /// Record a complete read. A successful empty list clears any previous rows.
+    pub fn record(&mut self, result: Result<Vec<Sandbox>, String>, finished: SystemTime) {
+        match result {
+            Ok(sandboxes) => {
+                self.sandboxes = sandboxes;
+                self.last_success = Some(finished);
+                self.error = None;
+            }
+            Err(message) => self.error = Some(message),
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Inventory {
     sources: BTreeMap<String, Snapshot>,
@@ -65,15 +94,10 @@ impl Inventory {
     /// Apply the latest answer for one source. Clients discard superseded requests
     /// before calling this, just as they do for a local refresh.
     pub fn apply(&mut self, listing: Listing) {
-        let snapshot = self.sources.entry(listing.source).or_default();
-        match listing.result {
-            Ok(sandboxes) => {
-                snapshot.sandboxes = sandboxes;
-                snapshot.last_success = Some(listing.finished);
-                snapshot.error = None;
-            }
-            Err(message) => snapshot.error = Some(message),
-        }
+        self.sources
+            .entry(listing.source)
+            .or_default()
+            .record(listing.result, listing.finished);
     }
 
     pub fn snapshot(&self, source: &str) -> Option<&Snapshot> {

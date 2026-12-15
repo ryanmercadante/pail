@@ -7,7 +7,8 @@ publish.workspace = true
 
 [dependencies]
 pail-core = { path = "../pail-core" }
-jiff.workspace = true
+# Read the Mac's time zone and its daylight saving rules for inventory timestamps.
+jiff = { workspace = true, features = ["tz-system", "tzdb-zoneinfo"] }
 serde.workspace = true
 zeroize.workspace = true
 # Keep the Rune patches in the root manifest on this same revision.

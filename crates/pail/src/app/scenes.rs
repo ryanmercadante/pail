@@ -121,6 +121,28 @@ pub(super) const SCENES: &[Scene] = &[
         s.settings_page = Page::Appearance;
         s.scheme = Scheme::Dark;
     }),
+    ("settings-cloud", |s| {
+        sample_scene(s, None);
+        s.modal = Modal::Settings(None);
+        s.settings_page = Page::Cloud;
+        s.cloud.enabled = true;
+        let rows = [
+            ("build", "codex", "running"),
+            ("docs-preview", "claude", "stopped"),
+        ]
+        .into_iter()
+        .map(|(name, agent, status)| Sandbox {
+            id: format!("sbx_{name}"),
+            name: name.into(),
+            agent: agent.into(),
+            status: status.into(),
+            ..Sandbox::default()
+        })
+        .collect();
+        s.cloud
+            .snapshot
+            .record(Ok(rows), std::time::SystemTime::now());
+    }),
     ("settings-shortcuts", |s| {
         sample_scene(s, None);
         s.modal = Modal::Settings(None);

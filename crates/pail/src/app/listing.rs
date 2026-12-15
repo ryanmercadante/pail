@@ -18,7 +18,10 @@ pub(super) fn refresh(s: &mut State) {
     match s.cli {
         Cli::Checking => {}
         Cli::Ready { .. } if failing => recheck(s),
-        Cli::Ready { .. } => start_list(s),
+        Cli::Ready { .. } => {
+            start_list(s);
+            cloud::load(s);
+        }
         Cli::Missing | Cli::Failed { .. } => start_check(s),
     }
 }
@@ -61,6 +64,7 @@ pub(super) fn checked(s: &mut State, (attempt, cli): (Attempt, Cli)) {
     }
     s.cli = cli;
     start_list(s);
+    cloud::load(s);
     start_account_check(s);
 }
 

@@ -3,6 +3,7 @@
 
 pub mod accounts;
 pub mod blocked;
+pub mod cloud;
 pub mod detail;
 pub mod harbor;
 pub mod inventory;

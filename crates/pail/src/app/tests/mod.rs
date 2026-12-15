@@ -4,6 +4,7 @@
 mod account;
 mod actions;
 mod blocked;
+mod cloud;
 mod create;
 mod listing;
 mod menu_bar;
@@ -41,6 +42,7 @@ fn offline() -> Backend {
     Backend {
         check: sample_ready,
         list: list_samples,
+        list_cloud: |_| Ok(Vec::new()),
         create: create_ok,
         is_repo: |_| false,
         env_file: pail_core::env_file::check,
