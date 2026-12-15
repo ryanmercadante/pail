@@ -46,7 +46,13 @@ pub struct Actions<S> {
 }
 
 /// The dialog on `layer`. Cancel, Esc and a click outside close it, except while `sbx rm` runs.
-pub fn dialog<S: 'static>(removal: &Removal, k: &Kit, layer: &mut Vec<El>, actions: Actions<S>) {
+pub fn dialog<S: 'static>(
+    removal: &Removal,
+    combined: bool,
+    k: &Kit,
+    layer: &mut Vec<El>,
+    actions: Actions<S>,
+) {
     let Actions {
         access,
         cancel,
@@ -130,13 +136,20 @@ pub fn dialog<S: 'static>(removal: &Removal, k: &Kit, layer: &mut Vec<El>, actio
         )
         .child(remove_button.build(k).key("remove-confirm"));
 
-    Dialog::new("remove-dialog", "Remove Sandbox")
-        .open(true)
-        .width(510.0)
-        .fit()
-        .close_disabled(removing)
-        .on_close(cancel)
-        .child(body)
-        .footer(footer)
-        .build(k, layer);
+    Dialog::new(
+        "remove-dialog",
+        if combined {
+            "Remove Sandbox from This Mac"
+        } else {
+            "Remove Sandbox"
+        },
+    )
+    .open(true)
+    .width(510.0)
+    .fit()
+    .close_disabled(removing)
+    .on_close(cancel)
+    .child(body)
+    .footer(footer)
+    .build(k, layer);
 }

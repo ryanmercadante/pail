@@ -1,5 +1,4 @@
-//! Docker Cloud is an opt-in preview in Settings. Its rows never enter the local
-//! selection, terminal, policy or sandbox action paths.
+//! Opt-in, read-only Docker Cloud inventory. Refresh independently of local polling.
 
 use super::*;
 use pail_core::source::Snapshot;
@@ -23,7 +22,7 @@ impl Cloud {
         }
     }
 
-    /// Forget account data on exit and invalidate any outstanding answer.
+    /// Forget account data when disabled and invalidate any outstanding answer.
     pub(super) fn clear(&mut self) {
         self.requests.next();
         self.loading = false;
@@ -36,10 +35,21 @@ pub(super) fn toggle(s: &mut State) {
     if let Err(e) = s.prefs.set(ENABLED, &s.cloud.enabled) {
         eprintln!("pail: couldn't save settings: {e}");
     }
+    let destination = s.cloud.enabled.then_some(Source::Mac);
+    if let Some(draft) = s.draft_mut() {
+        draft.destination = destination;
+    }
     if s.cloud.enabled {
         load(s);
     } else {
         s.cloud.clear();
+        s.filters = Filters::default();
+        if s.local_name().is_none() {
+            let next = visible(s).next().map(Entry::selection);
+            s.selected = next;
+            s.hosts_collapsed = false;
+            start_card(s);
+        }
     }
 }
 
@@ -50,9 +60,9 @@ pub(super) fn retry(s: &mut State) {
     }
 }
 
-/// Only query while the page is open. The local polling timer never calls this.
+/// Query on launch, opt-in, manual refresh and return to the window.
 pub(super) fn load(s: &mut State) {
-    if !s.cloud.enabled || !s.settings_open() || s.settings_page != Page::Cloud {
+    if !s.cloud.enabled {
         return;
     }
     let path = match &s.cli {
@@ -77,12 +87,36 @@ pub(super) fn load(s: &mut State) {
         move || (attempt, list(&path)),
         |s, (attempt, result), _| {
             if attempt == s.cloud.requests.current() {
-                s.cloud.loading = false;
-                s.cloud.snapshot.record(result, SystemTime::now());
+                record(s, result);
             }
         },
     ) {
-        s.cloud.loading = false;
-        s.cloud.snapshot.record(Err(message), SystemTime::now());
+        record(s, Err(message));
     }
+}
+
+fn record(s: &mut State, result: Result<Vec<Sandbox>, String>) {
+    s.cloud.loading = false;
+    // Never keep another account's inventory visible after losing access.
+    if let Err(message) = &result
+        && access_error(message)
+    {
+        s.cloud.snapshot = Snapshot::default();
+    }
+    s.cloud.snapshot.record(result, SystemTime::now());
+    // Don't steal the selection on a slow answer or travel from cloud
+    // to local on a failed refresh. The local list wins on startup.
+    if s.local_name().is_none()
+        && (!matches!(s.inventory, Inventory::Loading) || s.filters.source == Some(Source::Cloud))
+    {
+        let next = visible(s)
+            .filter(|e| e.source == Source::Cloud)
+            .find(|e| s.selected.as_ref().is_none_or(|key| e.matches(key)))
+            .map(Entry::selection);
+        s.selected = next;
+    }
+}
+
+pub(super) fn access_error(message: &str) -> bool {
+    message.contains("sbx login") || message.contains("Sign in to Docker")
 }

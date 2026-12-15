@@ -666,7 +666,7 @@ fn cancel_or_esc_keeps_the_sandbox() {
     );
     assert_eq!(CALLS.load(Ordering::SeqCst), 0);
     assert!(rt.find("codex-pail").is_some());
-    assert_eq!(rt.state.selected.as_deref(), Some("codex-pail"));
+    assert_eq!(rt.state.local_name(), Some("codex-pail"));
 }
 
 #[test]

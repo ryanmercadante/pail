@@ -229,7 +229,7 @@ pub(super) fn removed(s: &mut State, (name, removed): (String, Result<(), String
             if let Inventory::Loaded(list) = &mut s.inventory {
                 list.retain(|sb| sb.name != name)
             }
-            if s.selected.as_deref() == Some(name.as_str()) {
+            if s.local_name() == Some(name.as_str()) {
                 s.selected = None
             }
         }

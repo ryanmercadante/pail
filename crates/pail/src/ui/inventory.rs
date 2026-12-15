@@ -10,6 +10,28 @@ use crate::ui::notice;
 use pail_core::cli::session::Job;
 use pail_core::sandbox::Sandbox;
 
+pub fn local_time(time: jiff::Timestamp, format: &str) -> String {
+    match jiff::tz::TimeZone::try_system() {
+        Ok(zone) => time.to_zoned_datetime(zone).strftime(format).to_string(),
+        Err(_) => format!("{} UTC", time.strftime(format)),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    Mac,
+    Cloud,
+}
+
+impl Source {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Mac => "This Mac",
+            Self::Cloud => "Docker Cloud",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Inventory {
     /// `sbx ls` hasn't answered yet, or the CLI isn't ready to ask.

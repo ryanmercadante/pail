@@ -11,12 +11,14 @@ enum Tone {
     Running,
     Busy,
     Failed,
+    Stale,
     Idle,
 }
 
 fn tone(status: &str) -> Tone {
     match status {
         "running" => Tone::Running,
+        "stale" => Tone::Stale,
         "creating" | "starting" | "stopping" | "removing" => Tone::Busy,
         "failed" | "error" => Tone::Failed,
         // `stopped`, and anything unrecognised, so a new status still shows quietly.
@@ -43,6 +45,7 @@ pub fn badge(status: &str, k: &Kit) -> El {
             Loader::new().size(10.0).color(k.c.warning.icon).build(k),
             k.c.warning.fg,
         ),
+        Tone::Stale => (dot(k.c.warning.icon), k.c.warning.fg),
         Tone::Failed => (dot(k.c.danger.icon), k.c.danger.fg),
         Tone::Idle => (dot(k.c.text_faint), k.c.text_faint),
     };

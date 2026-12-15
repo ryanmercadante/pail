@@ -22,7 +22,7 @@ fn list_ports(s: &mut State, again: bool) {
         return;
     };
     let path = path.clone();
-    let Some(name) = s.selected.clone() else {
+    let Some(name) = selected(s).map(|sb| sb.name.clone()) else {
         s.ports.clear();
         return;
     };
@@ -61,7 +61,7 @@ pub(super) fn publish_port(s: &mut State, _: &mut Tx) {
 /// A port's Unpublish: removes that one binding, and not when sbx would remove others with it. A
 /// stopped sandbox stays stopped for it.
 pub(super) fn unpublish_port(s: &mut State, port: &Port, _: &mut Tx) {
-    let alone = match s.selected.as_deref().and_then(|name| s.ports.get(name)) {
+    let alone = match s.local_name().and_then(|name| s.ports.get(name)) {
         Some(Ok(all)) => all.contains(port) && port.unpublishes_alone(all),
         _ => false,
     };
@@ -82,7 +82,7 @@ fn port_change(
     needs_running: bool,
     change: impl FnOnce(&Path, &str) -> Result<(), String> + Send + 'static,
 ) {
-    if s.port_busy.is_some() {
+    if s.port_busy.is_some() || s.stale(Source::Mac) {
         return;
     }
     let Cli::Ready { path, .. } = &s.cli else {
@@ -118,7 +118,7 @@ pub(super) fn port_changed(
     _: &mut Tx,
 ) {
     s.port_busy = None;
-    let still_selected = s.selected.as_deref() == Some(name.as_str());
+    let still_selected = s.local_name() == Some(name.as_str());
     match changed {
         Ok(()) if still_selected => {
             s.port_entry = TextEdit::default();

@@ -9,7 +9,6 @@ pub(super) fn open_settings(s: &mut State, _: &mut Tx) {
     }
     s.modal = Modal::Settings(None);
     start_account_check(s);
-    cloud::load(s);
 }
 
 pub(super) fn accounts_for_draft(s: &mut State) {
@@ -23,7 +22,6 @@ pub(super) fn accounts_for_draft(s: &mut State) {
 }
 
 pub(super) fn close_settings(s: &mut State) {
-    s.cloud.clear();
     if let Modal::Settings(draft) = &mut s.modal {
         s.modal = draft.take().map_or(Modal::None, Modal::NewSandbox)
     }
@@ -34,11 +32,6 @@ pub(super) fn close_settings(s: &mut State) {
 /// A page in Settings' sidebar. A key typed on Accounts doesn't outlast leaving it.
 pub(super) fn settings_page(s: &mut State, page: Page) {
     s.settings_page = page;
-    if page == Page::Cloud {
-        cloud::load(s);
-    } else {
-        s.cloud.clear();
-    }
     if page != Page::Accounts {
         s.key_entry = None
     }

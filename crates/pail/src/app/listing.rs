@@ -118,9 +118,16 @@ pub(super) fn listed(
     s.listing = false;
     let first = !matches!(s.inventory, Inventory::Loaded(_));
     let incoming = match answer {
-        Ok(list) => Inventory::Loaded(list),
+        Ok(list) => {
+            s.local_updated = Some(jiff::Timestamp::now());
+            Inventory::Loaded(list)
+        }
         Err(message) if !first && inventory::trouble(&message) != Trouble::SignedOut => {
             s.refresh_failed = Some(message);
+            if s.cloud.enabled {
+                network::cancel(s);
+                reconcile(s, false);
+            }
             return true;
         }
         Err(message) => Inventory::Failed(message),
@@ -134,15 +141,7 @@ pub(super) fn listed(
             .any(|new| new.same_instance(old))
     });
     s.inventory = incoming;
-    let previous = s.selected.take();
-    let retained = previous
-        .as_ref()
-        .is_some_and(|name| visible(s).any(|r| r.name == *name));
-    s.selected = match previous {
-        Some(name) if retained => Some(name),
-        _ if first || !s.search.text.trim().is_empty() => visible(s).next().map(|r| r.name.clone()),
-        _ => None,
-    };
+    let retained = reconcile(s, first);
     // A prompt belongs to the exact sandbox it opened on, even across a background refresh.
     if !same_instance || !retained {
         s.ports.clear();

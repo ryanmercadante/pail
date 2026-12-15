@@ -333,7 +333,7 @@ fn a_double_click_or_return_while_creating_creates_once() {
     drop(go);
     wait_until(&mut rt, |s| !s.draft().is_some());
     assert_eq!(CALLS.load(Ordering::SeqCst), 1, "created once");
-    assert_eq!(rt.state.selected.as_deref(), Some("my-box"));
+    assert_eq!(rt.state.local_name(), Some("my-box"));
 }
 
 /// sbx can stop answering while it creates, so no listing follows. The form closes anyway rather
@@ -368,7 +368,7 @@ fn a_create_that_finishes_after_sbx_stops_answering_closes_the_form() {
     });
     drop(go);
     wait_until(&mut rt, |s| s.draft().is_none());
-    assert_eq!(rt.state.selected.as_deref(), Some("my-box"));
+    assert_eq!(rt.state.local_name(), Some("my-box"));
 }
 
 #[test]
@@ -435,7 +435,7 @@ fn a_name_collision_keeps_the_form_for_another_try() {
         "the refreshed list marks the name taken"
     );
     assert_eq!(
-        rt.state.selected.as_deref(),
+        rt.state.local_name(),
         Some(LONG_NAME),
         "the selection is untouched"
     );
@@ -451,7 +451,7 @@ fn a_name_collision_keeps_the_form_for_another_try() {
     click(&mut rt, "new-create");
     wait_until(&mut rt, |s| !s.draft().is_some());
     assert_eq!(*TRIED.lock().unwrap(), ["codex-site", "my-site"]);
-    assert_eq!(rt.state.selected.as_deref(), Some("my-site"));
+    assert_eq!(rt.state.local_name(), Some("my-site"));
 }
 
 #[test]

@@ -134,6 +134,10 @@ pub fn banner(k: &Kit, illustrated: bool) -> El {
 }
 
 pub fn folder(name: &str, k: &Kit) -> El {
+    source_icon(name, &FOLDER, k)
+}
+
+pub fn source_icon(name: &str, glyph: &'static Icon, k: &Kit) -> El {
     let colors = if k.dark {
         [
             "#75c3aa", "#e8a665", "#90b9e9", "#d2a6e2", "#ef9879", "#70c3cd",
@@ -144,7 +148,7 @@ pub fn folder(name: &str, k: &Kit) -> El {
         ]
     };
     let index = name.bytes().map(usize::from).sum::<usize>() % colors.len();
-    icon(&FOLDER, 21.0).color(color(colors[index]))
+    icon(glyph, 21.0).color(color(colors[index]))
 }
 
 pub fn section(k: &Kit, glyph: &'static Icon, label: &str, count: Option<usize>) -> El {
@@ -200,3 +204,10 @@ glyph!(SHIELD, "M12 2 4 5v6q0 7 8 11 8-4 8-11V5zM9 12h6");
 glyph!(EXTERNAL, "M6 18 18 6M7 6h11v11");
 glyph!(CODE, "M8 6l-6 6 6 6m8-12 6 6-6 6M14 3l-4 18");
 glyph!(STAR, "M12 2v20M2 12h20M5 5l14 14M5 19 19 5");
+glyph!(
+    CLOUD,
+    "M6 19a5 5 0 0 1-1-9.9A7 7 0 0 1 18.6 10 4.5 4.5 0 0 1 18 19Z"
+);
+glyph!(MAC, "M3 4h18v13H3zM1 20h22");
+glyph!(FILTER, "M3 6h18M6 12h12M10 18h4");
+glyph!(DOWN, "M6 9l6 6 6-6");

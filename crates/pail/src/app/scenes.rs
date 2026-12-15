@@ -8,6 +8,47 @@ type Scene = (&'static str, fn(&mut State));
 pub(super) const SCENES: &[Scene] = &[
     ("harbor", |s| harbor_scene(s, Scheme::Light)),
     ("harbor-dark", |s| harbor_scene(s, Scheme::Dark)),
+    ("combined", |s| combined(s, Scheme::Light)),
+    ("combined-dark", |s| combined(s, Scheme::Dark)),
+    ("cloud-detail", |s| {
+        combined(s, Scheme::Dark);
+        s.selected = Some(Selection::Cloud("sbx_8c7f63a2".into()));
+    }),
+    ("cloud-offline", |s| {
+        combined(s, Scheme::Light);
+        s.selected = Some(Selection::Cloud("sbx_8c7f63a2".into()));
+        s.cloud.snapshot.error = Some("Docker Cloud is unavailable.".into());
+    }),
+    ("cloud-access", |s| {
+        combined(s, Scheme::Light);
+        s.cloud.snapshot = pail_core::source::Snapshot::default();
+        s.cloud.snapshot.error = Some("Cloud access requires a Docker Agentic Platform subscription. Run sbx login with a subscribed account.".into());
+    }),
+    ("cloud-empty", |s| {
+        combined(s, Scheme::Light);
+        s.cloud.snapshot.sandboxes.clear();
+        s.filters.source = Some(Source::Cloud);
+        s.selected = None;
+    }),
+    ("status-filter", |s| {
+        combined(s, Scheme::Light);
+        s.filters.status = Some("Running");
+        s.filters.menu = Some(FilterMenu::Status);
+    }),
+    ("source-filter", |s| {
+        combined(s, Scheme::Light);
+        s.filters.menu = Some(FilterMenu::Source);
+    }),
+    ("destination", |s| {
+        combined(s, Scheme::Light);
+        let draft = new_form(s);
+        draft.choose("/Users/dev/code/landing-page".into());
+        draft.destination = Some(Source::Mac);
+    }),
+    ("destination-cloud", |s| {
+        combined(s, Scheme::Dark);
+        new_form(s).destination = Some(Source::Cloud);
+    }),
     ("ready", |s| sample_scene(s, None)),
     ("no-selection", |s| {
         sample_scene(s, None);
@@ -279,7 +320,7 @@ pub(super) const SCENES: &[Scene] = &[
         sample_scene(s, None);
         s.modal = Modal::Publish;
         s.port_entry = TextEdit::new("8080:3000");
-        s.port_busy = s.selected.clone();
+        s.port_busy = s.local_name().map(str::to_owned);
     }),
     ("ports-wrong", |s| {
         sample_scene(s, None);
@@ -291,13 +332,13 @@ pub(super) const SCENES: &[Scene] = &[
         s.modal = Modal::Publish;
         s.port_entry = TextEdit::new("3000");
         s.port_error = s
-            .selected
-            .clone()
+            .local_name()
+            .map(str::to_owned)
             .map(|name| (name, "error: host port 3000 is already in use".into()));
     }),
     ("blocked-allow", |s| {
         sample_scene(s, None);
-        let name = s.selected.clone().unwrap_or_default();
+        let name = s.local_name().map(str::to_owned).unwrap_or_default();
         let mut blocked = policy::sample_log(jiff::Timestamp::now()).blocked(None);
         blocked[0].standing = policy::Standing::Refused;
         blocked[2].standing = policy::Standing::Allowed;
@@ -326,13 +367,14 @@ pub(super) fn sample_ready() -> Cli {
 
 /// The samples listed, with `selected` (or the first) selected.
 pub(super) fn sample_scene(s: &mut State, selected: Option<&str>) {
+    s.cloud = cloud::Cloud::default();
     s.cli = sample_ready();
     s.host = SAMPLE_HOST;
     listed(s, (s.listings.current(), Ok(sandbox::samples())));
     if let Some(name) = selected {
-        s.selected = Some(name.into())
+        s.selected = Some(Selection::Local(name.into()))
     }
-    if let Some(name) = s.selected.clone() {
+    if let Some(name) = s.local_name().map(str::to_owned) {
         s.ports.set(&name, Ok(sandbox::sample_ports(&name)));
         let log = policy::sample_log(jiff::Timestamp::now());
         s.blocked.set(&name, Ok(log.blocked(None)));
@@ -366,7 +408,7 @@ fn harbor_scene(s: &mut State, scheme: Scheme) {
         let sb = &mut rows[0];
         sb.name = "codex-still-web".into();
         sb.workspaces = vec!["/Users/dev/code/still-web".into()];
-        s.selected = Some(sb.name.clone());
+        s.selected = Some(Selection::Local(sb.name.clone()));
         s.ports.set(
             &sb.name,
             Ok(sandbox::sample_ports(&sandbox::samples()[0].name)),
@@ -375,4 +417,35 @@ fn harbor_scene(s: &mut State, scheme: Scheme) {
         blocked.truncate(2);
         s.blocked.set(&sb.name, Ok(blocked));
     }
+}
+
+/// Synthetic inventory for inspecting the combined layout without a subscription.
+fn combined(s: &mut State, scheme: Scheme) {
+    harbor_scene(s, scheme);
+    if let Inventory::Loaded(rows) = &mut s.inventory {
+        rows.truncate(4);
+        rows[2].status = "running".into();
+        rows[3].name = "docs".into();
+        rows[3].agent = "shell".into();
+        rows[3].status = "stopped".into();
+    }
+    s.cloud.enabled = true;
+    let rows = [
+        ("sbx_8c7f63a2", "still-web", "codex", "running"),
+        ("sbx_61d9bf84", "design-system", "claude", "running"),
+        ("sbx_20b7c045", "build-runner", "codex", "stopped"),
+    ]
+    .into_iter()
+    .map(|(id, name, agent, status)| Sandbox {
+        id: id.into(),
+        name: name.into(),
+        agent: agent.into(),
+        status: status.into(),
+        created_at: "2026-12-14T10:21:00Z".into(),
+        ..Sandbox::default()
+    })
+    .collect();
+    s.cloud
+        .snapshot
+        .record(Ok(rows), std::time::SystemTime::now());
 }

@@ -7,6 +7,7 @@ mod account;
 mod actions;
 mod cloud;
 mod create;
+mod filters;
 mod latest;
 mod listing;
 mod menu;
@@ -15,6 +16,7 @@ mod policy_log;
 mod port;
 mod preferences;
 mod scenes;
+mod sources;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -37,7 +39,7 @@ use crate::ui::{
     shortcuts, status,
 };
 use accounts::Accounts;
-use inventory::{Inventory, Trouble};
+use inventory::{Inventory, Source, Trouble};
 use new_sandbox::Draft;
 use pail_core::agent::{Agent, Service};
 use pail_core::cli::host::{self, Host};
@@ -61,6 +63,7 @@ use port::*;
 use preferences::*;
 #[cfg(test)]
 use scenes::*;
+use sources::*;
 use view::*;
 
 /// The blocking `sbx` calls, run off the UI thread: the real ones, or stand-ins in tests.
@@ -139,10 +142,11 @@ struct State {
     sidebar: PaneState,
     search: TextEdit,
     hosts_collapsed: bool,
-    /// By name, so a selection can outlive a refresh of the list.
-    selected: Option<String>,
+    selected: Option<Selection>,
+    filters: Filters,
     cli: Cli,
     inventory: Inventory,
+    local_updated: Option<jiff::Timestamp>,
     cloud: cloud::Cloud,
     /// Fences background answers: only the latest check's or listing's answer lands, so a slow
     /// older `sbx ls` can't overwrite a newer one.
@@ -342,10 +346,9 @@ fn refresh_card(s: &mut State) {
     refresh_blocked(s);
 }
 
-/// The selected sandbox, while it's listed.
+/// Local actions only. A cloud selection cannot resolve to a local sandbox.
 fn selected(s: &State) -> Option<&Sandbox> {
-    s.selected
-        .as_deref()
+    s.local_name()
         .and_then(|name| rows(s).iter().find(|r| r.name == name))
 }
 
@@ -393,8 +396,10 @@ fn app_with(backend: Backend) -> rune::App<State> {
                 search: TextEdit::default(),
                 hosts_collapsed: false,
                 selected: None,
+                filters: Filters::default(),
                 cli: Cli::Checking,
                 inventory: Inventory::Loading,
+                local_updated: None,
                 cloud: cloud::Cloud::saved(&prefs),
                 checks: Seq::default(),
                 listings: Seq::default(),

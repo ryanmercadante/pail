@@ -31,40 +31,29 @@ fn display_name(sb: &Sandbox) -> &str {
     &sb.name
 }
 
-pub(super) fn visible(s: &State) -> impl Iterator<Item = &Sandbox> {
-    let query = s.search.text.trim().to_lowercase();
-    rows(s).iter().filter(move |sb| {
-        query.is_empty()
-            || sb.name.to_lowercase().contains(&query)
-            || sb
-                .workspaces
-                .iter()
-                .any(|p| p.to_lowercase().contains(&query))
-            || sb.agent.to_lowercase().contains(&query)
-            || Agent::from_id(&sb.agent).is_some_and(|a| a.label().to_lowercase().contains(&query))
-    })
-}
-
-fn select(s: &mut State, name: Option<String>, tx: &mut Tx) {
-    if let Some(name) = &name {
-        tx.scroll_into_view(name.clone());
+fn select(s: &mut State, key: Option<Selection>, tx: &mut Tx) {
+    if let Some(selection) = &key {
+        tx.scroll_into_view(selection.key());
     }
-    if name != s.selected {
-        s.selected = name;
+    if key != s.selected {
+        s.selected = key;
         s.hosts_collapsed = false;
         tx.scroll_to_instant("details-scroll", 0.0, 0.0);
         start_card(s);
     }
 }
 
-fn filter_changed(s: &mut State, tx: &mut Tx) {
-    // Clearing a search keeps the sandbox the user just found selected.
-    let name = if s.search.text.trim().is_empty() && selected(s).is_some() {
-        s.selected.clone()
-    } else {
-        visible(s).next().map(|sb| sb.name.clone())
-    };
-    select(s, name, tx);
+pub(super) fn filter_changed(s: &mut State, tx: &mut Tx) {
+    let key = s
+        .selected
+        .as_ref()
+        .filter(|key| {
+            (s.cloud.enabled || s.search.text.trim().is_empty())
+                && visible(s).any(|e| e.matches(key))
+        })
+        .cloned()
+        .or_else(|| visible(s).next().map(Entry::selection));
+    select(s, key, tx);
 }
 
 fn clear_search(s: &mut State, tx: &mut Tx) {
@@ -101,17 +90,32 @@ fn search(s: &State, k: &Kit) -> El {
         .key("sandbox-search")
 }
 
-fn sidebar(s: &State, k: &Kit) -> El {
+fn sidebar(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
     let matches: Vec<_> = visible(s).collect();
+    let combined = s.cloud.enabled;
+    let live = || matches.iter().filter(|e| !s.stale(e.source));
+    let footer = if combined {
+        format!(
+            "{} running · {} total",
+            live()
+                .filter(|e| e.sb.status.eq_ignore_ascii_case("running"))
+                .count(),
+            live().count()
+        )
+    } else {
+        String::new()
+    };
     let mut list = Sidebar::new()
         .label("Sandboxes")
         .row_gap(2.0)
-        .header_gap(14.0)
+        .header_gap(if combined { 6.0 } else { 14.0 })
         .header_padding(10.0, 6.0);
     if let Cli::Ready { version, .. } = &s.cli {
         list = list
             .header(row().w_full().px(6.0).child(search(s, k)))
-            .header(
+            .header(if combined {
+                filters::controls(s, k, layer)
+            } else {
                 row()
                     .w_full()
                     .px(12.0)
@@ -125,8 +129,8 @@ fn sidebar(s: &State, k: &Kit) -> El {
                         text(matches.len().to_string())
                             .font(k.ty.small)
                             .color(k.c.text_muted),
-                    ),
-            )
+                    )
+            })
             .footer(
                 row()
                     .w_full()
@@ -137,74 +141,43 @@ fn sidebar(s: &State, k: &Kit) -> El {
                     .child(settings_button(k))
                     .child(spacer())
                     .child(
-                        text(format!("sbx {version}"))
-                            .key("cli-version")
-                            .font(k.ty.small)
-                            .color(k.c.text_faint),
+                        text(if combined {
+                            footer
+                        } else {
+                            format!("sbx {version}")
+                        })
+                        .key(if combined {
+                            "live-count"
+                        } else {
+                            "cli-version"
+                        })
+                        .truncate()
+                        .shrink()
+                        .min_w(0.0)
+                        .font(k.ty.small)
+                        .color(k.c.text_faint),
                     ),
             );
     } else {
         list = list.footer(row().child(settings_button(k)));
     }
-    for &sb in &matches {
-        let active = s.selected.as_ref() == Some(&sb.name);
-        let status = if s.stopping.contains(&sb.name) {
-            "stopping"
-        } else {
-            &sb.status
-        };
-        let name = sb.name.clone();
-        let agent = Agent::from_id(&sb.agent).map_or(sb.agent.as_str(), |a| a.label());
-        let item = row()
-            .key(name.clone())
-            .label(format!("{name}, {agent}, {status}"))
-            .help(name.clone())
-            .focusable(true)
-            .focus_selected(active)
-            .on_press_tx(move |s: &mut State, tx| select(s, Some(name.clone()), tx))
-            .w_full()
-            .h(60.0)
-            .center_y()
-            .px(10.0)
-            .gap(10.0)
-            .radius(10.0)
-            .child(harbor::folder(&sb.name, k))
-            .child(
-                col()
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .gap(3.0)
-                    .child(
-                        text(display_name(sb).to_owned())
-                            .key("label")
-                            .font(harbor::heading(k, 15.0))
-                            .color(if active {
-                                k.c.text_accent
-                            } else {
-                                k.c.text_base
-                            })
-                            .truncate()
-                            .w_full(),
-                    )
-                    .child(
-                        row()
-                            .w_full()
-                            .gap(6.0)
-                            .center_y()
-                            .child(
-                                text(agent.to_owned())
-                                    .font(k.ty.small)
-                                    .color(k.c.text_muted)
-                                    .truncate()
-                                    .shrink()
-                                    .min_w(0.0),
-                            )
-                            .child(status::badge(status, k)),
-                    ),
-            );
-        list = list.child(k.interactive(if active { item.fill(k.c.pressed) } else { item }));
+    for source in [Source::Mac, Source::Cloud] {
+        if s.filters.source.is_some_and(|f| f != source) || (!combined && source == Source::Cloud) {
+            continue;
+        }
+        let group = matches.iter().filter(|e| e.source == source);
+        let count = group.clone().count();
+        if combined
+            && matches!(s.cli, Cli::Ready { .. })
+            && (count > 0 || !s.filtered() || s.stale(source))
+        {
+            list = list.child(filters::group(s, k, source, count));
+        }
+        for &entry in group {
+            list = list.child(sandbox_row(s, entry, k));
+        }
     }
-    if !s.search.text.trim().is_empty() && matches.is_empty() {
+    if s.filtered() && matches.is_empty() {
         list = list.child(
             text("No matches")
                 .key("search-empty")
@@ -215,6 +188,79 @@ fn sidebar(s: &State, k: &Kit) -> El {
         );
     }
     list.build(k)
+}
+
+fn sandbox_row(s: &State, entry: Entry<'_>, k: &Kit) -> El {
+    let source = entry.source;
+    let combined = s.cloud.enabled;
+    let sb = entry.sb;
+    let key = entry.selection();
+    let active = s.selected.as_ref() == Some(&key);
+    let status = if s.stale(source) {
+        "stale"
+    } else if source == Source::Mac && s.stopping.contains(&sb.name) {
+        "stopping"
+    } else {
+        &sb.status
+    };
+    let name = if combined {
+        format!("{} · {}", sb.name, source.label())
+    } else {
+        sb.name.clone()
+    };
+    let agent = Agent::from_id(&sb.agent).map_or(sb.agent.as_str(), |a| a.label());
+    let item = row()
+        .key(key.key())
+        .label(format!("{name}, {agent}, {status}"))
+        .help(name)
+        .focusable(true)
+        .focus_selected(active)
+        .on_press_tx(move |s: &mut State, tx| select(s, Some(key.clone()), tx))
+        .w_full()
+        .h(if combined { 50.0 } else { 60.0 })
+        .center_y()
+        .px(10.0)
+        .gap(10.0)
+        .radius(10.0)
+        .child(if source == Source::Cloud {
+            harbor::source_icon(&sb.name, &harbor::CLOUD, k)
+        } else {
+            harbor::folder(&sb.name, k)
+        })
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(3.0)
+                .child(
+                    text(display_name(sb).to_owned())
+                        .key("label")
+                        .font(harbor::heading(k, 15.0))
+                        .color(if active {
+                            k.c.text_accent
+                        } else {
+                            k.c.text_base
+                        })
+                        .truncate()
+                        .w_full(),
+                )
+                .child(
+                    row()
+                        .w_full()
+                        .gap(6.0)
+                        .center_y()
+                        .child(
+                            text(agent.to_owned())
+                                .font(k.ty.small)
+                                .color(k.c.text_muted)
+                                .truncate()
+                                .shrink()
+                                .min_w(0.0),
+                        )
+                        .child(status::badge(status, k)),
+                ),
+        );
+    k.interactive(if active { item.fill(k.c.pressed) } else { item })
 }
 
 fn settings_button(k: &Kit) -> El {
@@ -228,8 +274,22 @@ fn settings_button(k: &Kit) -> El {
 }
 
 fn toolbar(s: &State, k: &Kit) -> Toolbar {
+    let title = if s.cloud.enabled {
+        let source = s
+            .selected
+            .as_ref()
+            .map(Selection::source)
+            .or(s.filters.source);
+        source.map_or_else(
+            || "All Sandboxes".into(),
+            |src| format!("{}   ›   Sandbox details", src.label()),
+        )
+    } else {
+        "Sandbox details".to_string()
+    };
     let mut bar = Toolbar::new().leading(
-        text("Sandbox details")
+        text(title)
+            .key("detail-source")
             .pl(12.0)
             .shrink()
             .min_w(0.0)
@@ -272,14 +332,13 @@ pub(super) fn step_selection(s: &mut State, by: isize, tx: &mut Tx) -> bool {
     }
     let at = s
         .selected
-        .as_deref()
-        .and_then(|name| rows.iter().position(|r| r.name == name));
+        .as_ref()
+        .and_then(|key| rows.iter().position(|r| r.matches(key)));
     let next = match at {
         Some(i) => i.saturating_add_signed(by).min(rows.len() - 1),
         None => 0,
     };
-    let name = rows[next].name.clone();
-    select(s, Some(name), tx);
+    select(s, Some(rows[next].selection()), tx);
     true
 }
 
@@ -351,6 +410,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 ),
                 Modal::Remove(removal) => remove::dialog(
                     removal,
+                    s.cloud.enabled,
                     &k,
                     &mut layer,
                     remove::Actions {
@@ -365,6 +425,96 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 Modal::Settings(_) | Modal::None => {}
             }
             match rows(s) {
+                _ if let Some(sb) = s.selected_cloud() => crate::ui::cloud::details(
+                    &k,
+                    width,
+                    sb,
+                    &s.cloud.snapshot,
+                    s.cloud.loading,
+                    cloud::retry,
+                ),
+                _ if s.cloud.enabled
+                    && s.filters.source == Some(Source::Cloud)
+                    && !s.filtered() =>
+                {
+                    let snapshot = &s.cloud.snapshot;
+                    let (title, subtitle) = if s.cloud.loading {
+                        ("Checking Docker Cloud…", None)
+                    } else if let Some(message) = &snapshot.error {
+                        ("Couldn’t load Docker Cloud", Some(message))
+                    } else {
+                        ("No cloud sandboxes", None)
+                    };
+                    col()
+                        .w_full()
+                        .min_h(270.0)
+                        .padding(24.0)
+                        .center()
+                        .gap(12.0)
+                        .child(
+                            text(title)
+                                .font(harbor::heading(&k, 20.0))
+                                .color(k.c.text_base),
+                        )
+                        .children(subtitle.map(|message| settings::description(&k, message)))
+                        .child(
+                            Button::new("Refresh")
+                                .disabled(s.cloud.loading)
+                                .on_press(cloud::retry)
+                                .build(&k)
+                                .key("cloud-reload"),
+                        )
+                }
+                _ if s.filtered() && visible(s).next().is_none() => col()
+                    .w_full()
+                    .min_h(270.0)
+                    .center()
+                    .gap(12.0)
+                    .child(
+                        text("No matching sandboxes")
+                            .font(harbor::heading(&k, 20.0))
+                            .color(k.c.text_base),
+                    )
+                    .child(
+                        Button::new(if s.filters.status.is_some() {
+                            "Clear filters"
+                        } else {
+                            "Clear search"
+                        })
+                        .on_press_tx(|s: &mut State, tx| {
+                            s.filters.status = None;
+                            clear_search(s, tx)
+                        })
+                        .build(&k)
+                        .key("clear-search"),
+                    ),
+                _ if s.stale(Source::Mac)
+                    && let Some(sb) = selected(s) =>
+                {
+                    col()
+                        .w_full()
+                        .padding(20.0)
+                        .gap(14.0)
+                        .child(detail::banner(
+                            sb,
+                            width,
+                            &k,
+                            &s.local_updated.map_or_else(
+                                || "This Mac".into(),
+                                |time| {
+                                    format!(
+                                        "Last updated {}",
+                                        inventory::local_time(time, "%b %-d, %H:%M:%S")
+                                    )
+                                },
+                            ),
+                            "stale",
+                        ))
+                        .child(settings::description(
+                            &k,
+                            "Refresh This Mac before managing this sandbox.",
+                        ))
+                }
                 [] => inventory::view(
                     &s.inventory,
                     &k,
@@ -385,28 +535,12 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                             .map(|(_, why)| why.clone()),
                     },
                 ),
-                _ if !s.search.text.trim().is_empty() && visible(s).next().is_none() => col()
-                    .w_full()
-                    .min_h(270.0)
-                    .center()
-                    .gap(12.0)
-                    .child(
-                        text("No matching sandboxes")
-                            .font(harbor::heading(&k, 20.0))
-                            .color(k.c.text_base),
-                    )
-                    .child(
-                        Button::new("Clear search")
-                            .on_press_tx(clear_search)
-                            .build(&k)
-                            .key("clear-search"),
-                    ),
                 _ => {
                     let sandbox = selected(s);
                     let failed = |failed: &Option<(String, String)>| {
                         failed
                             .as_ref()
-                            .filter(|(name, _)| s.selected.as_ref() == Some(name))
+                            .filter(|(name, _)| s.local_name() == Some(name.as_str()))
                             .map(|(_, why)| why.clone())
                     };
                     detail::view(
@@ -535,10 +669,14 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .gap(10.0)
                 .fill(k.c.warning.bg)
                 .child(
-                    text("Couldn't refresh")
-                        .key("refresh-failed")
-                        .font(k.ty.small_medium)
-                        .color(k.c.warning.fg),
+                    text(if s.cloud.enabled {
+                        "Couldn’t refresh This Mac"
+                    } else {
+                        "Couldn't refresh"
+                    })
+                    .key("refresh-failed")
+                    .font(k.ty.small_medium)
+                    .color(k.c.warning.fg),
                 )
                 .child(
                     text(msg.clone())
@@ -568,7 +706,11 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .child(card),
         );
     let window = SplitView::new(main)
-        .sidebar(&s.sidebar, |s: &mut State| &mut s.sidebar, sidebar(s, &k))
+        .sidebar(
+            &s.sidebar,
+            |s: &mut State| &mut s.sidebar,
+            sidebar(s, &k, &mut layer),
+        )
         .sidebar_padding(0.0, 8.0)
         .sidebar_toggle(SidebarToggle::new().in_header())
         .toolbar(toolbar(s, &k))

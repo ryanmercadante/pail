@@ -176,7 +176,7 @@ fn assert_shows(rt: &Runtime<State>, sb: &Sandbox) {
     } else {
         sb.folders()[0].clone()
     };
-    assert_eq!(rt.state.selected.as_deref(), Some(sb.name.as_str()));
+    assert_eq!(rt.state.local_name(), Some(sb.name.as_str()));
     assert_eq!(text_of(rt, "detail-name"), Some(sb.name.clone()));
     assert_eq!(text_of(rt, "detail-workspace/value"), Some(workspaces));
     let agent = Agent::from_id(&sb.agent).map_or(sb.agent.clone(), |a| a.label().to_owned());

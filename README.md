@@ -11,11 +11,21 @@ to `sbx` directly, and Pail never stores them.
 
 ### Docker Cloud preview
 
-Open **Settings → Docker Cloud** and turn on **Show cloud sandboxes** to see a
-read-only list for the account signed in through `sbx`. This is off by default.
-Pail runs `sbx --cloud ls --json` when you open or refresh that page, including
-when you return to the window. Closing the page clears its results. Sandbox
-actions in the main window still apply only to this Mac.
+Turn on **Settings → Docker Cloud → Show cloud sandboxes** to see **This Mac**
+and **Docker Cloud** together in the sidebar. The setting is off by default.
+Search across both sources, choose a source under **All Sandboxes**, or filter
+by running or stopped status. The detail view identifies the source even when
+two sandboxes have the same name.
+
+Pail runs `sbx --cloud ls --json` when you enable the preview, launch Pail,
+return to the window or refresh. Use **⌘R** for both lists or the refresh
+button beside one source. The local polling timer never queries Docker Cloud.
+If Docker Cloud becomes unavailable, the last known rows are marked stale and
+excluded from live counts. Turning the preview off clears the cloud inventory.
+
+Cloud details are read-only. Choose **This Mac** in **New Sandbox** to create
+a local sandbox. Terminal, port, policy, stop and remove actions apply only to
+local sandboxes.
 
 If access fails, check the [Docker Cloud prerequisites](https://docs.docker.com/ai/sandboxes/cloud/)
 and try `sbx --cloud ls --json` in Terminal. A cloud failure leaves the local list usable.

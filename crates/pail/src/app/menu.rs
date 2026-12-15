@@ -22,9 +22,9 @@ pub(super) struct Enabled {
 
 /// What can act now. Nothing that changes a sandbox acts behind a dialog, or before sbx is found.
 pub(super) fn enabled(s: &State) -> Enabled {
-    let free = !s.modal.is_open();
+    let free = !s.modal.is_open() && s.filters.menu.is_none();
     let ready = matches!(s.cli, Cli::Ready { .. }) && free;
-    let sandbox = selected(s).filter(|_| ready);
+    let sandbox = selected(s).filter(|_| ready && !s.stale(Source::Mac));
     let stopping = |sb: &Sandbox| s.stopping.contains(&sb.name);
     Enabled {
         new_sandbox: ready,

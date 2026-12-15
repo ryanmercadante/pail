@@ -73,8 +73,7 @@ fn with_ports(backend: Backend) -> Runtime<State> {
 
 /// The selected sandbox's ports have been listed.
 fn ports_in(s: &State) -> bool {
-    s.selected
-        .as_deref()
+    s.local_name()
         .is_some_and(|name| s.ports.get(name).is_some())
 }
 

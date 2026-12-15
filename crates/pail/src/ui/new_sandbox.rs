@@ -11,7 +11,7 @@ use rune_kit::{
     Loader, SegmentedControl, Switch, TextInput, glyphs,
 };
 
-use super::harbor;
+use super::{harbor, inventory::Source};
 use crate::ui::accounts::{Account, Accounts};
 use pail_core::agent::{Agent, Service};
 use pail_core::cli::host::Host;
@@ -22,6 +22,8 @@ use pail_core::sandbox::{Folder, Request, Sandbox};
 /// The form's contents. The app keeps one while the form is up.
 #[derive(Default)]
 pub struct Draft {
+    /// None when This Mac is the only configured destination.
+    pub destination: Option<Source>,
     pub name: TextEdit,
     pub folder: Option<PathBuf>,
     /// Codex to begin with.
@@ -157,7 +159,8 @@ impl Draft {
     /// fixed outside Pail.
     pub fn to_create(&self, taken: &[Sandbox]) -> Option<Request> {
         let name = self.name.text.trim();
-        let ready = !self.creating
+        let ready = self.destination != Some(Source::Cloud)
+            && !self.creating
             && name_problem(name, taken).is_none()
             && (0..self.folders.len()).all(|i| self.folder_problem(i).is_none())
             && cpus(&self.cpus.text, self.host).is_ok()
@@ -531,17 +534,47 @@ pub fn dialog<S: 'static>(
             .build(k)
             .key("new-error")
     });
+    let remote = draft.destination == Some(Source::Cloud);
+    let destination = draft.destination.map(|_| {
+        let picker = SegmentedControl::new(
+            &["This Mac", "Docker Cloud · Read only"],
+            Some(usize::from(remote)),
+        )
+        .label("Destination")
+        .width(None)
+        .icon(0, &harbor::MAC)
+        .icon(1, &harbor::CLOUD)
+        .on_pick(move |s: &mut S, i: usize, _: &mut Tx| {
+            if let Some(d) = access(s).filter(|d| !d.creating) {
+                d.destination = Some(if i == 1 { Source::Cloud } else { Source::Mac });
+            }
+        })
+        .build(k)
+        .key("new-destination");
+        Field::new()
+            .label("Destination")
+            .control(row().w_full().child(picker))
+            .build(k)
+    });
     let fields = col()
         .key("new-sandbox")
         .w_full()
         .padding(20.0)
         .gap(16.0)
-        .child(folder_row)
-        .child(agent)
-        .child(name_field)
-        .child(more)
-        .children(preview)
-        .children(error);
+        .children(destination);
+    let fields = if remote {
+        fields.child(col().w_full().padding(14.0).gap(6.0).fill(k.c.layer_01).radius(8.0)
+            .child(text("Cloud creation is unavailable").key("new-read-only").font(k.ty.ui_medium).color(k.c.text_base))
+            .child(text("You can view cloud sandboxes in Pail. Choose This Mac to create one with a local workspace.").font(k.ty.ui).color(k.c.text_muted).wrap()))
+    } else {
+        fields
+            .child(folder_row)
+            .child(agent)
+            .child(name_field)
+            .child(more)
+            .children(preview)
+            .children(error)
+    };
     // Scrolls once More options holds more than the window has room for.
     let body = col()
         .key("new-sandbox-scroll")
@@ -565,10 +598,14 @@ pub fn dialog<S: 'static>(
             .variant(ButtonVariant::Loading)
             .leading(Loader::new().size(12.0).build(k))
     } else {
-        Button::new("Create")
-            .variant(ButtonVariant::Submit)
-            .disabled(!ready)
-            .on_press_tx(create)
+        Button::new(if draft.destination.is_some() {
+            "Create on This Mac"
+        } else {
+            "Create"
+        })
+        .variant(ButtonVariant::Submit)
+        .disabled(!ready)
+        .on_press_tx(create)
     };
     let actions = row()
         .w_full()
@@ -584,7 +621,20 @@ pub fn dialog<S: 'static>(
                 .build(k)
                 .key("new-cancel"),
         )
-        .child(create_button.build(k).key("new-create"));
+        .child(if remote {
+            Button::new("Use This Mac")
+                .variant(ButtonVariant::Submit)
+                .on_press_tx(move |s: &mut S, tx| {
+                    if let Some(d) = access(s) {
+                        d.destination = Some(Source::Mac);
+                        tx.focus("new-name", false);
+                    }
+                })
+                .build(k)
+                .key("new-use-local")
+        } else {
+            create_button.build(k).key("new-create")
+        });
 
     Dialog::new("new-sandbox-dialog", "New Sandbox")
         .open(true)

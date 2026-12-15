@@ -49,65 +49,14 @@ pub fn view<S: 'static>(
                 .color(k.c.text_faint),
         );
     };
-    let agent = Agent::from_id(&s.agent).map_or(s.agent.as_str(), |a| a.label());
     let folders = s.folders();
     let workspace = folders.first().map_or("No workspace", String::as_str);
-    // Save space for the lighthouse when the name and up to two lines of path fit.
-    let available = width - 92.0;
-    let illustrated = width >= 540.0
-        && (s.name.chars().count() as f32 * 15.0).max(workspace.chars().count() as f32 * 8.0 / 2.0)
-            <= available - 205.0;
-    let title = harbor::heading(k, if illustrated { 27.0 } else { 22.0 });
-    let header = harbor::banner(k, illustrated).child(
-        col()
-            .w_full()
-            .gap(7.0)
-            .px(20.0)
-            .py(18.0)
-            .pr(if illustrated { 192.0 } else { 20.0 })
-            .child(
-                row()
-                    .w_full()
-                    .center_y()
-                    .gap(10.0)
-                    .child(status::badge(
-                        if stop.stopping { "stopping" } else { &s.status },
-                        k,
-                    ))
-                    .child(text("/").font(k.ty.small).color(k.c.text_faint))
-                    .child(
-                        row().key("detail-agent").min_w(0.0).shrink().child(
-                            text(agent.to_owned())
-                                .key("value")
-                                .font(k.ty.small_medium)
-                                .color(k.c.text_muted)
-                                .wrap()
-                                .shrink(),
-                        ),
-                    ),
-            )
-            .child(
-                text(s.name.clone())
-                    .key("detail-name")
-                    .font(title)
-                    .color(k.c.text_base)
-                    .selectable(true)
-                    .wrap(),
-            )
-            .child(
-                col().key("detail-workspace").w_full().child(
-                    text(workspace.to_owned())
-                        .key("value")
-                        .font(k.ty.mono)
-                        .color(if s.workspace_missing {
-                            k.c.warning.fg
-                        } else {
-                            k.c.text_muted
-                        })
-                        .selectable(true)
-                        .wrap(),
-                ),
-            ),
+    let header = banner(
+        s,
+        width,
+        k,
+        workspace,
+        if stop.stopping { "stopping" } else { &s.status },
     );
     let extra = folders.iter().skip(1).enumerate().map(|(i, folder)| {
         row()
@@ -274,4 +223,67 @@ fn error(k: &Kit, key: &str, message: String) -> El {
         .color(k.c.danger.fg)
         .selectable(true)
         .wrap()
+}
+
+pub fn banner(s: &Sandbox, width: f32, k: &Kit, workspace: &str, state: &str) -> El {
+    let agent = Agent::from_id(&s.agent).map_or(s.agent.as_str(), |a| a.label());
+    let agent = if agent.is_empty() {
+        "Unknown agent"
+    } else {
+        agent
+    };
+    // Save space for the lighthouse when the name and up to two lines of path fit.
+    let available = width - 92.0;
+    let illustrated = width >= 540.0
+        && (s.name.chars().count() as f32 * 15.0).max(workspace.chars().count() as f32 * 8.0 / 2.0)
+            <= available - 205.0;
+    let title = harbor::heading(k, if illustrated { 27.0 } else { 22.0 });
+    harbor::banner(k, illustrated).child(
+        col()
+            .w_full()
+            .gap(7.0)
+            .px(20.0)
+            .py(18.0)
+            .pr(if illustrated { 192.0 } else { 20.0 })
+            .child(
+                row()
+                    .w_full()
+                    .center_y()
+                    .gap(10.0)
+                    .child(status::badge(state, k))
+                    .child(text("/").font(k.ty.small).color(k.c.text_faint))
+                    .child(
+                        row().key("detail-agent").min_w(0.0).shrink().child(
+                            text(agent.to_owned())
+                                .key("value")
+                                .font(k.ty.small_medium)
+                                .color(k.c.text_muted)
+                                .wrap()
+                                .shrink(),
+                        ),
+                    ),
+            )
+            .child(
+                text(s.name.clone())
+                    .key("detail-name")
+                    .font(title)
+                    .color(k.c.text_base)
+                    .selectable(true)
+                    .wrap(),
+            )
+            .child(
+                col().key("detail-workspace").w_full().child(
+                    text(workspace.to_owned())
+                        .key("value")
+                        .font(k.ty.mono)
+                        .color(if s.workspace_missing {
+                            k.c.warning.fg
+                        } else {
+                            k.c.text_muted
+                        })
+                        .selectable(true)
+                        .wrap(),
+                ),
+            ),
+    )
 }

@@ -58,14 +58,14 @@ pub(super) fn ask_allow(s: &mut State, target: &str) {
 /// one, then checks its hosts again, so it shows as allowed. One at a time, and only a host sbx
 /// logged as blocked for it, spelled literally, that no deny rule refuses.
 pub(super) fn allow_host(s: &mut State, target: &str, scope: Scope, _: &mut Tx) {
-    if s.allow_busy.is_some() || !policy::allowable(target) {
+    if s.allow_busy.is_some() || s.stale(Source::Mac) || !policy::allowable(target) {
         return;
     }
     let Cli::Ready { path, .. } = &s.cli else {
         return;
     };
     let path = path.clone();
-    let Some(name) = s.selected.clone() else {
+    let Some(name) = selected(s).map(|sb| sb.name.clone()) else {
         return;
     };
     // Logged as blocked, and not by a deny rule, which wins over any allow.
@@ -102,7 +102,7 @@ pub(super) type HostAllowed = (String, String, Result<(), String>);
 
 fn host_allowed(s: &mut State, (name, target, allowed): HostAllowed, _: &mut Tx) {
     s.allow_busy = None;
-    if s.selected.as_deref() == Some(name.as_str()) {
+    if s.local_name() == Some(name.as_str()) {
         start_blocked(s);
     }
     if let Err(message) = allowed {

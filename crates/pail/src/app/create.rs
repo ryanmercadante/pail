@@ -9,8 +9,15 @@ pub(super) fn new_sandbox(s: &mut State, tx: &mut Tx) {
     if !menu::enabled(s).new_sandbox {
         return;
     }
-    s.modal = Modal::NewSandbox(Draft::new(s.host));
-    tx.focus("new-name", false);
+    let mut draft = Draft::new(s.host);
+    draft.destination = s
+        .cloud
+        .enabled
+        .then_some(s.filters.source.unwrap_or(Source::Mac));
+    if draft.destination != Some(Source::Cloud) {
+        tx.focus("new-name", false);
+    }
+    s.modal = Modal::NewSandbox(draft);
 }
 
 /// Finds this Mac's CPUs and memory, which New Sandbox needs to check what's typed, once at launch.
@@ -109,7 +116,8 @@ pub(super) fn finish_create(s: &mut State) -> Option<String> {
     }
     s.search = TextEdit::default();
     s.hosts_collapsed = false;
-    s.selected = Some(name.clone());
+    s.filters = Filters::default();
+    s.selected = Some(Selection::Local(name.clone()));
     Some(name)
 }
 
