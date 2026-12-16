@@ -32,6 +32,7 @@ fn display_name(sb: &Sandbox) -> &str {
 }
 
 fn select(s: &mut State, key: Option<Selection>, tx: &mut Tx) {
+    s.selection_lost = false;
     if let Some(selection) = &key {
         tx.scroll_into_view(selection.key());
     }
@@ -48,8 +49,7 @@ pub(super) fn filter_changed(s: &mut State, tx: &mut Tx) {
         .selected
         .as_ref()
         .filter(|key| {
-            (s.cloud.enabled || s.search.text.trim().is_empty())
-                && visible(s).any(|e| e.matches(key))
+            (s.combined() || s.search.text.trim().is_empty()) && visible(s).any(|e| e.matches(key))
         })
         .cloned()
         .or_else(|| visible(s).next().map(Entry::selection));
@@ -92,7 +92,7 @@ fn search(s: &State, k: &Kit) -> El {
 
 fn sidebar(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
     let matches: Vec<_> = visible(s).collect();
-    let combined = s.cloud.enabled;
+    let combined = s.combined();
     let live = || matches.iter().filter(|e| !s.stale(e.source));
     let footer = if combined {
         format!(
@@ -110,7 +110,11 @@ fn sidebar(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         .row_gap(2.0)
         .header_gap(if combined { 6.0 } else { 14.0 })
         .header_padding(10.0, 6.0);
-    if let Cli::Ready { version, .. } = &s.cli {
+    if matches!(s.cli, Cli::Ready { .. }) || s.remote.config.is_some() {
+        let version = match &s.cli {
+            Cli::Ready { version, .. } => version.as_str(),
+            _ => "",
+        };
         list = list
             .header(row().w_full().px(6.0).child(search(s, k)))
             .header(if combined {
@@ -161,14 +165,14 @@ fn sidebar(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
     } else {
         list = list.footer(row().child(settings_button(k)));
     }
-    for source in [Source::Mac, Source::Cloud] {
-        if s.filters.source.is_some_and(|f| f != source) || (!combined && source == Source::Cloud) {
+    for source in s.sources() {
+        if s.filters.source.is_some_and(|f| f != source) {
             continue;
         }
         let group = matches.iter().filter(|e| e.source == source);
         let count = group.clone().count();
         if combined
-            && matches!(s.cli, Cli::Ready { .. })
+            && (matches!(s.cli, Cli::Ready { .. }) || s.remote.config.is_some())
             && (count > 0 || !s.filtered() || s.stale(source))
         {
             list = list.child(filters::group(s, k, source, count));
@@ -192,7 +196,7 @@ fn sidebar(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
 
 fn sandbox_row(s: &State, entry: Entry<'_>, k: &Kit) -> El {
     let source = entry.source;
-    let combined = s.cloud.enabled;
+    let combined = s.combined();
     let sb = entry.sb;
     let key = entry.selection();
     let active = s.selected.as_ref() == Some(&key);
@@ -204,7 +208,7 @@ fn sandbox_row(s: &State, entry: Entry<'_>, k: &Kit) -> El {
         &sb.status
     };
     let name = if combined {
-        format!("{} · {}", sb.name, source.label())
+        format!("{} · {}", sb.name, s.source_label(source))
     } else {
         sb.name.clone()
     };
@@ -274,7 +278,7 @@ fn settings_button(k: &Kit) -> El {
 }
 
 fn toolbar(s: &State, k: &Kit) -> Toolbar {
-    let title = if s.cloud.enabled {
+    let title = if s.combined() {
         let source = s
             .selected
             .as_ref()
@@ -282,7 +286,7 @@ fn toolbar(s: &State, k: &Kit) -> Toolbar {
             .or(s.filters.source);
         source.map_or_else(
             || "All Sandboxes".into(),
-            |src| format!("{}   ›   Sandbox details", src.label()),
+            |src| format!("{}   ›   Sandbox details", s.source_label(src)),
         )
     } else {
         "Sandbox details".to_string()
@@ -390,11 +394,14 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         };
     let mut layer = Vec::new();
     let card = match &s.cli {
-        Cli::Ready { .. } => {
+        _ if matches!(s.cli, Cli::Ready { .. }) || s.remote.config.is_some() => {
             match &s.modal {
                 Modal::NewSandbox(draft) => new_sandbox::dialog(
                     draft,
                     rows(s),
+                    &s.sources()
+                        .map(|src| (src, s.source_label(src)))
+                        .collect::<Vec<_>>(),
                     &s.accounts,
                     &k,
                     &mut layer,
@@ -410,7 +417,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 ),
                 Modal::Remove(removal) => remove::dialog(
                     removal,
-                    s.cloud.enabled,
+                    s.combined(),
                     &k,
                     &mut layer,
                     remove::Actions {
@@ -425,6 +432,10 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 Modal::Settings(_) | Modal::None => {}
             }
             match rows(s) {
+                _ if let Some(sb) = s.selected_remote() => remote::details(s, &k, width, sb),
+                _ if s.filters.source == Some(Source::Remote) && !s.filtered() => {
+                    remote::empty(s, &k)
+                }
                 _ if let Some(sb) = s.selected_cloud() => crate::ui::cloud::details(
                     &k,
                     width,
@@ -488,6 +499,9 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                         .build(&k)
                         .key("clear-search"),
                     ),
+                _ if !matches!(s.cli, Cli::Ready { .. }) => {
+                    setup::view(&s.cli, &k, |s: &mut State, _: &mut Tx| start_check(s))
+                }
                 _ if s.stale(Source::Mac)
                     && let Some(sb) = selected(s) =>
                 {
@@ -652,6 +666,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 cloud::toggle,
                 cloud::retry,
             ),
+            remote::page(s, &k),
             &k,
             &mut layer,
         );
@@ -669,7 +684,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .gap(10.0)
                 .fill(k.c.warning.bg)
                 .child(
-                    text(if s.cloud.enabled {
+                    text(if s.combined() {
                         "Couldn’t refresh This Mac"
                     } else {
                         "Couldn't refresh"

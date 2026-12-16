@@ -14,6 +14,7 @@ pub(super) const POLL_WAKE: WakeKey = WakeKey::new(1);
 /// looks for it again too, in case sbx moved; the list showing stays up meanwhile. Nothing while a
 /// check runs.
 pub(super) fn refresh(s: &mut State) {
+    remote::load(s);
     let failing = s.refresh_failed.is_some() || matches!(s.inventory, Inventory::Failed(_));
     match s.cli {
         Cli::Checking => {}
@@ -65,6 +66,9 @@ pub(super) fn checked(s: &mut State, (attempt, cli): (Attempt, Cli)) {
     s.cli = cli;
     start_list(s);
     cloud::load(s);
+    if !matches!(s.cli, Cli::Ready { .. }) {
+        reconcile_source(s, Source::Remote);
+    }
     start_account_check(s);
 }
 
@@ -124,7 +128,7 @@ pub(super) fn listed(
         }
         Err(message) if !first && inventory::trouble(&message) != Trouble::SignedOut => {
             s.refresh_failed = Some(message);
-            if s.cloud.enabled {
+            if s.combined() {
                 network::cancel(s);
                 reconcile(s, false);
             }

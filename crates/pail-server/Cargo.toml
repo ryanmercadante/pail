@@ -1,0 +1,8 @@
+[package]
+name = "pail-server"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+pail-core = { path = "../pail-core" }

@@ -160,15 +160,17 @@ pub enum Page {
     General,
     Appearance,
     Accounts,
+    Remote,
     Cloud,
     Shortcuts,
 }
 
 impl Page {
-    const ALL: [Page; 5] = [
+    const ALL: [Page; 6] = [
         Page::General,
         Page::Appearance,
         Page::Accounts,
+        Page::Remote,
         Page::Cloud,
         Page::Shortcuts,
     ];
@@ -178,6 +180,7 @@ impl Page {
             Page::General => "General",
             Page::Appearance => "Appearance",
             Page::Accounts => "Accounts",
+            Page::Remote => "Remote Host",
             Page::Cloud => "Docker Cloud",
             Page::Shortcuts => "Shortcuts",
         }
@@ -188,6 +191,7 @@ impl Page {
             Page::General => "general",
             Page::Appearance => "appearance",
             Page::Accounts => "accounts",
+            Page::Remote => "remote",
             Page::Cloud => "cloud",
             Page::Shortcuts => "shortcuts",
         }
@@ -198,6 +202,7 @@ impl Page {
             Page::General => &GENERAL_ICON,
             Page::Appearance => &APPEARANCE_ICON,
             Page::Accounts => &ACCOUNTS_ICON,
+            Page::Remote => &harbor::SERVER,
             Page::Cloud => &CLOUD_ICON,
             Page::Shortcuts => &SHORTCUTS_ICON,
         }
@@ -253,7 +258,14 @@ pub struct View<S> {
 }
 
 /// The Settings dialog on `layer`, showing `v.page`.
-pub fn dialog<S: 'static>(v: View<S>, accounts: El, cloud: El, k: &Kit, layer: &mut Vec<El>) {
+pub fn dialog<S: 'static>(
+    v: View<S>,
+    accounts: El,
+    cloud: El,
+    remote: El,
+    k: &Kit,
+    layer: &mut Vec<El>,
+) {
     let go = v.go;
     let nav = Page::ALL.into_iter().fold(
         col()
@@ -331,6 +343,7 @@ pub fn dialog<S: 'static>(v: View<S>, accounts: El, cloud: El, k: &Kit, layer: &
         Page::General => general(&v, k),
         Page::Appearance => appearance(&v, k),
         Page::Accounts => accounts,
+        Page::Remote => remote,
         Page::Cloud => cloud,
         Page::Shortcuts => crate::ui::shortcuts::page(k),
     };

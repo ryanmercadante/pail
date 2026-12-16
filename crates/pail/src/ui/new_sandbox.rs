@@ -159,7 +159,7 @@ impl Draft {
     /// fixed outside Pail.
     pub fn to_create(&self, taken: &[Sandbox]) -> Option<Request> {
         let name = self.name.text.trim();
-        let ready = self.destination != Some(Source::Cloud)
+        let ready = matches!(self.destination, None | Some(Source::Mac))
             && !self.creating
             && name_problem(name, taken).is_none()
             && (0..self.folders.len()).all(|i| self.folder_problem(i).is_none())
@@ -335,6 +335,7 @@ pub struct Actions<S> {
 pub fn dialog<S: 'static>(
     draft: &Draft,
     taken: &[Sandbox],
+    sources: &[(Source, &str)],
     accounts: &Accounts,
     k: &Kit,
     layer: &mut Vec<El>,
@@ -534,23 +535,32 @@ pub fn dialog<S: 'static>(
             .build(k)
             .key("new-error")
     });
-    let remote = draft.destination == Some(Source::Cloud);
-    let destination = draft.destination.map(|_| {
-        let picker = SegmentedControl::new(
-            &["This Mac", "Docker Cloud · Read only"],
-            Some(usize::from(remote)),
-        )
-        .label("Destination")
-        .width(None)
-        .icon(0, &harbor::MAC)
-        .icon(1, &harbor::CLOUD)
-        .on_pick(move |s: &mut S, i: usize, _: &mut Tx| {
-            if let Some(d) = access(s).filter(|d| !d.creating) {
-                d.destination = Some(if i == 1 { Source::Cloud } else { Source::Mac });
-            }
-        })
-        .build(k)
-        .key("new-destination");
+    let remote = !matches!(draft.destination, None | Some(Source::Mac));
+    let destination = draft.destination.map(|choice| {
+        let labels: Vec<_> = sources.iter().map(|(_, name)| *name).collect();
+        let options: Vec<_> = sources.iter().map(|(src, _)| *src).collect();
+        let mut picker =
+            SegmentedControl::new(&labels, options.iter().position(|&src| src == choice))
+                .label("Destination")
+                .width(None);
+        for (i, source) in options.iter().enumerate() {
+            picker = picker.icon(
+                i,
+                match source {
+                    Source::Mac => &harbor::MAC,
+                    Source::Remote => &harbor::SERVER,
+                    Source::Cloud => &harbor::CLOUD,
+                },
+            );
+        }
+        let picker = picker
+            .on_pick(move |s: &mut S, i: usize, _: &mut Tx| {
+                if let Some(d) = access(s).filter(|d| !d.creating) {
+                    d.destination = Some(options[i]);
+                }
+            })
+            .build(k)
+            .key("new-destination");
         Field::new()
             .label("Destination")
             .control(row().w_full().child(picker))
@@ -563,9 +573,30 @@ pub fn dialog<S: 'static>(
         .gap(16.0)
         .children(destination);
     let fields = if remote {
-        fields.child(col().w_full().padding(14.0).gap(6.0).fill(k.c.layer_01).radius(8.0)
-            .child(text("Cloud creation is unavailable").key("new-read-only").font(k.ty.ui_medium).color(k.c.text_base))
-            .child(text("You can view cloud sandboxes in Pail. Choose This Mac to create one with a local workspace.").font(k.ty.ui).color(k.c.text_muted).wrap()))
+        fields.child(
+            col()
+                .w_full()
+                .padding(14.0)
+                .gap(6.0)
+                .fill(k.c.layer_01)
+                .radius(8.0)
+                .child(
+                    text(if draft.destination == Some(Source::Remote) {
+                        "Remote sandboxes are read-only"
+                    } else {
+                        "Cloud creation is unavailable"
+                    })
+                    .key("new-read-only")
+                    .font(k.ty.ui_medium)
+                    .color(k.c.text_base),
+                )
+                .child(
+                    text("Choose This Mac to create a sandbox with a local workspace.")
+                        .font(k.ty.ui)
+                        .color(k.c.text_muted)
+                        .wrap(),
+                ),
+        )
     } else {
         fields
             .child(folder_row)

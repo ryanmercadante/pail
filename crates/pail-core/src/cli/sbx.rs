@@ -34,9 +34,12 @@ const CREATE_TIMEOUT: Duration = Duration::from_secs(600);
 /// stopped one a third of a second. This leaves room for a busy machine.
 const STOP_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// Homebrew's bin folders on Apple silicon and Intel. An app launched from Finder gets launchd's
-/// `PATH` (`/usr/bin:/bin:/usr/sbin:/sbin`), which has neither.
-const HOMEBREW_BINS: &[&str] = &["/opt/homebrew/bin", "/usr/local/bin"];
+// Finder and noninteractive SSH sessions can have a minimal PATH.
+// Check standard system installs on Linux and Homebrew on macOS.
+#[cfg(target_os = "linux")]
+const FALLBACK_BINS: &[&str] = &["/usr/local/bin", "/usr/bin"];
+#[cfg(not(target_os = "linux"))]
+const FALLBACK_BINS: &[&str] = &["/opt/homebrew/bin", "/usr/local/bin"];
 
 /// What Pail knows about the CLI.
 #[derive(Clone, Debug, PartialEq)]
@@ -47,7 +50,7 @@ pub enum Cli {
         path: PathBuf,
         version: String,
     },
-    /// No `sbx` on `PATH`, in Homebrew's folders, or at `PAIL_SBX`.
+    /// No `sbx` on `PATH`, in the standard install locations, or at `PAIL_SBX`.
     Missing,
     /// Found, but `sbx version` failed or answered with something Pail doesn't understand.
     Failed {
@@ -60,7 +63,7 @@ pub fn check() -> Cli {
     check_with(
         std::env::var_os(OVERRIDE),
         std::env::var_os("PATH").as_deref(),
-        HOMEBREW_BINS,
+        FALLBACK_BINS,
         TIMEOUT,
     )
 }

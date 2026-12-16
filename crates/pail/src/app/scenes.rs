@@ -8,6 +8,35 @@ type Scene = (&'static str, fn(&mut State));
 pub(super) const SCENES: &[Scene] = &[
     ("harbor", |s| harbor_scene(s, Scheme::Light)),
     ("harbor-dark", |s| harbor_scene(s, Scheme::Dark)),
+    ("remote", |s| remote_scene(s, Scheme::Light)),
+    ("remote-dark", |s| remote_scene(s, Scheme::Dark)),
+    ("remote-offline", |s| {
+        remote_scene(s, Scheme::Light);
+        let error = pail_core::cli::ssh::Error::Offline;
+        s.remote.error = Some(error);
+        s.remote.snapshot.error = Some(error.message().into());
+    }),
+    ("remote-setup", |s| {
+        harbor_scene(s, Scheme::Light);
+        s.remote.reset_form();
+        s.modal = Modal::Settings(None);
+        s.settings_page = Page::Remote;
+    }),
+    ("remote-settings", |s| {
+        remote_scene(s, Scheme::Light);
+        s.modal = Modal::Settings(None);
+        s.settings_page = Page::Remote;
+    }),
+    ("remote-helper", |s| {
+        remote_issue(s, pail_core::cli::ssh::Error::Helper)
+    }),
+    ("remote-command", |s| {
+        remote_issue(s, pail_core::cli::ssh::Error::Command)
+    }),
+    ("destination-remote", |s| {
+        remote_scene(s, Scheme::Light);
+        new_form(s).destination = Some(Source::Remote);
+    }),
     ("combined", |s| combined(s, Scheme::Light)),
     ("combined-dark", |s| combined(s, Scheme::Dark)),
     ("cloud-detail", |s| {
@@ -368,6 +397,7 @@ pub(super) fn sample_ready() -> Cli {
 /// The samples listed, with `selected` (or the first) selected.
 pub(super) fn sample_scene(s: &mut State, selected: Option<&str>) {
     s.cloud = cloud::Cloud::default();
+    s.remote = remote::Remote::default();
     s.cli = sample_ready();
     s.host = SAMPLE_HOST;
     listed(s, (s.listings.current(), Ok(sandbox::samples())));
@@ -448,4 +478,47 @@ fn combined(s: &mut State, scheme: Scheme) {
     s.cloud
         .snapshot
         .record(Ok(rows), std::time::SystemTime::now());
+}
+
+fn remote_issue(s: &mut State, error: pail_core::cli::ssh::Error) {
+    remote_scene(s, Scheme::Dark);
+    s.remote.error = Some(error);
+    s.remote.snapshot = pail_core::source::Snapshot::default();
+    s.remote.snapshot.error = Some(error.message().into());
+    s.selected = None;
+    s.modal = Modal::Settings(None);
+    s.settings_page = Page::Remote;
+}
+
+fn remote_scene(s: &mut State, scheme: Scheme) {
+    combined(s, scheme);
+    if let Inventory::Loaded(rows) = &mut s.inventory {
+        rows.truncate(2);
+    }
+    s.cloud.snapshot.sandboxes.truncate(2);
+    s.remote.config = Some(remote::Config {
+        name: "Dev server".into(),
+        alias: "dev-server".into(),
+    });
+    s.remote.reset_form();
+    let rows = [
+        ("sbx_a381df21", "still-web", "codex", "running"),
+        ("sbx_b834ae12", "pail", "claude", "running"),
+        ("sbx_cd3ef112", "worker", "shell", "stopped"),
+    ]
+    .into_iter()
+    .map(|(id, name, agent, status)| Sandbox {
+        id: id.into(),
+        name: name.into(),
+        agent: agent.into(),
+        status: status.into(),
+        created_at: "2026-12-14T16:25:00Z".into(),
+        workspaces: vec![format!("/home/dev/code/{name}")],
+        ..Default::default()
+    })
+    .collect();
+    s.remote
+        .snapshot
+        .record(Ok(rows), std::time::SystemTime::now());
+    s.selected = Some(Selection::Remote("sbx_a381df21".into()));
 }

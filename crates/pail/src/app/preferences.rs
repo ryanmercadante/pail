@@ -7,6 +7,7 @@ pub(super) fn open_settings(s: &mut State, _: &mut Tx) {
     if !menu::enabled(s).settings {
         return;
     }
+    s.remote.reset_form();
     s.modal = Modal::Settings(None);
     start_account_check(s);
 }
@@ -25,6 +26,7 @@ pub(super) fn close_settings(s: &mut State) {
     if let Modal::Settings(draft) = &mut s.modal {
         s.modal = draft.take().map_or(Modal::None, Modal::NewSandbox)
     }
+    s.remote.reset_form();
     s.key_entry = None;
     s.account_error = None;
 }

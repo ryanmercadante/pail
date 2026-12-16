@@ -20,6 +20,7 @@ pub fn local_time(time: jiff::Timestamp, format: &str) -> String {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
     Mac,
+    Remote,
     Cloud,
 }
 
@@ -27,6 +28,7 @@ impl Source {
     pub fn label(self) -> &'static str {
         match self {
             Self::Mac => "This Mac",
+            Self::Remote => "Remote Host",
             Self::Cloud => "Docker Cloud",
         }
     }
@@ -211,6 +213,46 @@ pub fn view<S: 'static>(inventory: &Inventory, k: &Kit, actions: Actions<S>) -> 
             ),
         },
     }
+}
+
+pub fn updated(snapshot: &pail_core::source::Snapshot) -> Option<String> {
+    let time = jiff::Timestamp::try_from(snapshot.last_success?).ok()?;
+    Some(super::inventory::local_time(time, "%b %-d, %H:%M:%S"))
+}
+
+pub fn fields(k: &Kit, values: &[(&str, &str)]) -> El {
+    let mut fields = col().w_full();
+    for &(label, value) in values {
+        if value.is_empty() {
+            continue;
+        }
+        let state = label == "Status";
+        fields = fields.child(
+            rune::row()
+                .w_full()
+                .py(13.0)
+                .center_y()
+                .gap(8.0)
+                .border_sides([1.0, 0.0, 0.0, 0.0], k.c.border_muted)
+                .child(text(label).w(96.0).font(k.ty.ui).color(k.c.text_muted))
+                .child(if state {
+                    super::status::badge(value, k)
+                } else {
+                    text(value.to_owned())
+                        .font(if label == "Sandbox ID" {
+                            k.ty.mono
+                        } else {
+                            k.ty.ui
+                        })
+                        .color(k.c.text_base)
+                        .selectable(true)
+                        .wrap()
+                        .grow(1.0)
+                        .min_w(0.0)
+                }),
+        );
+    }
+    fields
 }
 
 #[cfg(test)]

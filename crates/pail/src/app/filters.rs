@@ -4,8 +4,11 @@ use rune::{icon, spacer};
 use rune_kit::{Button, ButtonVariant, Menu, MenuItem};
 
 pub(super) fn controls(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
-    let source_label = s.filters.source.map_or("All Sandboxes", Source::label);
-    let trigger = Button::new(source_label)
+    let source_label = s
+        .filters
+        .source
+        .map_or("All Sandboxes", |src| s.source_label(src));
+    let trigger = Button::new(source_label.to_owned())
         .variant(ButtonVariant::Ghost)
         .trailing(icon(&harbor::DOWN, 14.0).color(k.c.text_muted))
         .help("Filter by source")
@@ -16,27 +19,28 @@ pub(super) fn controls(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         .open(s.filters.menu == Some(FilterMenu::Source))
         .min_width(192.0)
         .on_close(|s: &mut State| s.filters.menu = None);
-    for (source, key) in [
-        (None, "all"),
-        (Some(Source::Mac), "mac"),
-        (Some(Source::Cloud), "cloud"),
-    ] {
-        let mut item = MenuItem::new(source.map_or("All Sandboxes", Source::label))
-            .key(format!("source-{key}"))
-            .checked(s.filters.source == source)
-            .on_select_tx(move |s: &mut State, tx| {
-                s.filters.menu = None;
-                s.filters.source = source;
-                filter_changed(s, tx);
-            });
+    for source in std::iter::once(None).chain(s.sources().map(Some)) {
+        let key = match source {
+            None => "all",
+            Some(Source::Mac) => "mac",
+            Some(Source::Remote) => "remote",
+            Some(Source::Cloud) => "cloud",
+        };
+        let mut item = MenuItem::new(
+            source
+                .map_or("All Sandboxes", |src| s.source_label(src))
+                .to_owned(),
+        )
+        .key(format!("source-{key}"))
+        .checked(s.filters.source == source)
+        .on_select_tx(move |s: &mut State, tx| {
+            s.filters.menu = None;
+            s.filters.source = source;
+            filter_changed(s, tx);
+        });
         let count = match source {
             Some(src) => s.live_count(src),
-            None => Some(
-                [Source::Mac, Source::Cloud]
-                    .into_iter()
-                    .filter_map(|src| s.live_count(src))
-                    .sum(),
-            ),
+            None => Some(s.sources().filter_map(|src| s.live_count(src)).sum()),
         };
         item = item.shortcut(count.map_or_else(|| "—".into(), |n| n.to_string()));
         if let Some(src) = source {
@@ -96,22 +100,42 @@ pub(super) fn controls(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
 fn glyph(source: Source) -> &'static rune::Icon {
     match source {
         Source::Mac => &harbor::MAC,
+        Source::Remote => &harbor::SERVER,
         Source::Cloud => &harbor::CLOUD,
     }
 }
 
+fn retry(s: &mut State, source: Source) {
+    match source {
+        Source::Remote => remote::load(s),
+        Source::Cloud => cloud::retry(s),
+        Source::Mac if !matches!(s.cli, Cli::Ready { .. }) => start_check(s),
+        Source::Mac if !s.listing => start_list(s),
+        Source::Mac => {}
+    }
+}
+
 pub(super) fn group(s: &State, k: &Kit, source: Source, count: usize) -> El {
-    let cloud = source == Source::Cloud;
-    let loading = if cloud { s.cloud.loading } else { s.listing };
-    let error = if cloud {
-        s.cloud.snapshot.error.as_deref()
-    } else {
-        match &s.inventory {
-            Inventory::Failed(e) => Some(e.as_str()),
-            _ => s.refresh_failed.as_deref(),
-        }
+    let (id, loading, error) = match source {
+        Source::Remote => (
+            "remote",
+            s.remote.loading,
+            s.remote.snapshot.error.as_deref(),
+        ),
+        Source::Cloud => ("cloud", s.cloud.loading, s.cloud.snapshot.error.as_deref()),
+        Source::Mac => (
+            "local",
+            s.listing || matches!(s.cli, Cli::Checking),
+            match &s.inventory {
+                _ if matches!(s.cli, Cli::Failed { .. } | Cli::Missing) => {
+                    Some("Check sbx on This Mac.")
+                }
+                Inventory::Failed(e) => Some(e.as_str()),
+                _ => s.refresh_failed.as_deref(),
+            },
+        ),
     };
-    let refresh_icon = if loading && cloud {
+    let refresh_icon = if loading && source != Source::Mac {
         rune_kit::Loader::new().size(12.0).build(k)
     } else {
         icon(&harbor::REFRESH, 14.0).color(k.c.text_muted)
@@ -120,21 +144,18 @@ pub(super) fn group(s: &State, k: &Kit, source: Source, count: usize) -> El {
         .size(24.0, 24.0)
         .center()
         .radius(6.0)
-        .key(if cloud {
-            "refresh-cloud"
-        } else {
-            "refresh-mac"
+        .key(match source {
+            Source::Mac => "refresh-mac",
+            Source::Remote => "refresh-remote",
+            Source::Cloud => "refresh-cloud",
         })
-        .label(format!("Refresh {}", source.label()))
-        .help(error.map_or_else(|| format!("Refresh {}", source.label()), str::to_owned))
+        .label(format!("Refresh {}", s.source_label(source)))
+        .help(error.map_or_else(
+            || format!("Refresh {}", s.source_label(source)),
+            str::to_owned,
+        ))
         .focusable(true)
-        .on_press(move |s: &mut State| {
-            if cloud {
-                cloud::retry(s)
-            } else if !s.listing {
-                start_list(s)
-            }
-        })
+        .on_press(move |s: &mut State| retry(s, source))
         .child(refresh_icon);
     let mut block = col().w_full().px(7.0).pt(4.0).child(
         row()
@@ -145,10 +166,21 @@ pub(super) fn group(s: &State, k: &Kit, source: Source, count: usize) -> El {
             .border_sides([1.0, 0.0, 0.0, 0.0], k.c.border_muted)
             .child(icon(glyph(source), 15.0).color(k.c.text_muted))
             .child(
-                text(source.label())
+                text(s.source_label(source).to_owned())
+                    .truncate()
+                    .min_w(0.0)
+                    .shrink()
                     .font(k.ty.small_medium)
                     .color(k.c.text_muted),
             )
+            .children((source == Source::Remote).then(|| {
+                text("SSH")
+                    .font(k.ty.small)
+                    .color(k.c.text_muted)
+                    .px(4.0)
+                    .radius(4.0)
+                    .border(1.0, k.c.border_muted)
+            }))
             .child(spacer())
             .children((error.is_none() && (!loading || count > 0)).then(|| {
                 text(count.to_string())
@@ -158,8 +190,12 @@ pub(super) fn group(s: &State, k: &Kit, source: Source, count: usize) -> El {
             .child(k.interactive(reload)),
     );
     if let Some(message) = error {
-        let access = cloud && cloud::access_error(message);
-        let title = if access {
+        let access = source == Source::Cloud && cloud::access_error(message);
+        let manage =
+            source == Source::Remote && s.remote.error != Some(pail_core::cli::ssh::Error::Offline);
+        let title = if source == Source::Remote {
+            s.remote.error.map_or("Offline", |e| e.title())
+        } else if access {
             if message.contains("subscription") {
                 "Access required"
             } else {
@@ -168,25 +204,21 @@ pub(super) fn group(s: &State, k: &Kit, source: Source, count: usize) -> El {
         } else {
             "Unavailable"
         };
-        let action = Button::new(if access { "Details" } else { "Retry" })
+        let action = Button::new(if access || manage { "Details" } else { "Retry" })
             .variant(ButtonVariant::Ghost)
             .disabled(loading)
             .on_press_tx(move |s: &mut State, tx| {
-                if access {
+                if manage {
+                    remote::manage(s, tx)
+                } else if access {
                     s.settings_page = Page::Cloud;
                     open_settings(s, tx);
-                } else if cloud {
-                    cloud::retry(s)
                 } else {
-                    start_list(s)
+                    retry(s, source)
                 }
             })
             .build(k)
-            .key(if cloud {
-                "cloud-recovery"
-            } else {
-                "local-recovery"
-            });
+            .key(format!("{id}-recovery"));
         block = block.child(
             row()
                 .w_full()
@@ -209,12 +241,14 @@ pub(super) fn group(s: &State, k: &Kit, source: Source, count: usize) -> El {
         block = block.child(
             text(if loading {
                 "Loading…"
-            } else if cloud {
-                "No cloud sandboxes"
             } else {
-                "No local sandboxes"
+                match source {
+                    Source::Remote => "No remote sandboxes",
+                    Source::Cloud => "No cloud sandboxes",
+                    Source::Mac => "No local sandboxes",
+                }
             })
-            .key(if cloud { "cloud-empty" } else { "local-empty" })
+            .key(format!("{id}-empty"))
             .py(7.0)
             .font(k.ty.small)
             .color(k.c.text_muted),

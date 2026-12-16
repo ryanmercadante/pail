@@ -47,8 +47,8 @@ When ready, run the same command without `--dry-run`.
    permissions before asking for confirmation.
 3. Answer `y` to continue. The script runs the checks and prepares a version
    commit for `pail`. Only `workspace.package.version` in the root `Cargo.toml`
-   and the `pail` entry in `Cargo.lock` may change. The internal `pail-core` library
-   has no release version. The script pushes the commit and `v<version>` tag
+   and the `pail` entry in `Cargo.lock` may change. The internal `pail-core` and `pail-server`
+   crates have no release version. The script pushes the commit and `v<version>` tag
    together and waits up to 35 minutes for CI on that exact commit.
    Avoid pushing other changes to main during a release.
 4. Approve the macOS Keychain prompt for `codesign` if it appears. The script

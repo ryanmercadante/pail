@@ -56,7 +56,7 @@ pub(super) fn dialog(s: &State, k: &Kit, layer: &mut Vec<El>) {
             .wrap()
     };
     let mut body = col().w_full().padding(22.0).gap(14.0);
-    if s.cloud.enabled {
+    if s.combined() {
         body = body.child(caption(format!("This Mac · {}", sb.name)));
     }
     let busy = s.port_busy.is_some();
@@ -175,7 +175,7 @@ pub(super) fn dialog(s: &State, k: &Kit, layer: &mut Vec<El>) {
                                 "detail-blocked-allow-sandbox",
                             ))
                             .child(choice(
-                                if s.cloud.enabled {
+                                if s.combined() {
                                     "Every sandbox on This Mac"
                                 } else {
                                     "Every sandbox"

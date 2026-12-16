@@ -1,5 +1,6 @@
 [workspace]
-members = ["crates/pail", "crates/pail-core"]
+members = ["crates/pail", "crates/pail-core", "crates/pail-server"]
+default-members = ["crates/pail", "crates/pail-core"]
 exclude = ["xtask"]
 resolver = "3"
 

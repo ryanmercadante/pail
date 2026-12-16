@@ -9,7 +9,7 @@ use serde::{Deserialize, Deserializer};
 /// One entry of `sbx ls --json`. Fields Pail doesn't use yet (`mounts`, `last_used_at`) are
 /// ignored, and missing or `null` ones read as empty, so a newer `sbx` adding or dropping fields
 /// still lists.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, serde::Serialize)]
 pub struct Sandbox {
     /// Provider ID, unique within its source. Older listings may omit it.
     #[serde(default, deserialize_with = "null_as_empty")]

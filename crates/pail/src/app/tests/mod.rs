@@ -11,6 +11,7 @@ mod menu_bar;
 mod ports;
 mod preferences;
 mod recovery;
+mod remote_host;
 mod window;
 
 use super::*;
@@ -42,6 +43,7 @@ fn offline() -> Backend {
     Backend {
         check: sample_ready,
         list: list_samples,
+        list_remote: |_| Ok(Vec::new()),
         list_cloud: |_| Ok(Vec::new()),
         create: create_ok,
         is_repo: |_| false,

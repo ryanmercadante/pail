@@ -5,6 +5,7 @@ use super::*;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Selection {
     Local(String),
+    Remote(String),
     Cloud(String),
 }
 
@@ -12,6 +13,7 @@ impl Selection {
     pub fn source(&self) -> Source {
         match self {
             Self::Local(_) => Source::Mac,
+            Self::Remote(_) => Source::Remote,
             Self::Cloud(_) => Source::Cloud,
         }
     }
@@ -19,6 +21,7 @@ impl Selection {
     pub fn key(&self) -> String {
         match self {
             Self::Local(name) => name.clone(),
+            Self::Remote(id) => format!("ssh:{id}"),
             Self::Cloud(id) => format!("cloud:{id}"),
         }
     }
@@ -38,6 +41,45 @@ pub(super) enum FilterMenu {
 }
 
 impl State {
+    pub(super) fn lose_selection(&mut self) {
+        self.selected = None;
+        self.selection_lost = true;
+    }
+
+    pub(super) fn combined(&self) -> bool {
+        self.cloud.enabled || self.remote.config.is_some()
+    }
+
+    pub(super) fn sources(&self) -> impl Iterator<Item = Source> {
+        [
+            Some(Source::Mac),
+            self.remote.config.as_ref().map(|_| Source::Remote),
+            self.cloud.enabled.then_some(Source::Cloud),
+        ]
+        .into_iter()
+        .flatten()
+    }
+
+    pub(super) fn source_label(&self, source: Source) -> &str {
+        if source == Source::Remote
+            && let Some(host) = &self.remote.config
+        {
+            return &host.name;
+        }
+        source.label()
+    }
+
+    pub(super) fn selected_remote(&self) -> Option<&Sandbox> {
+        let Selection::Remote(id) = self.selected.as_ref()? else {
+            return None;
+        };
+        self.remote
+            .snapshot
+            .sandboxes
+            .iter()
+            .find(|sb| sb.id == *id)
+    }
+
     pub(super) fn local_name(&self) -> Option<&str> {
         match &self.selected {
             Some(Selection::Local(name)) => Some(name),
@@ -65,6 +107,11 @@ impl State {
                 Inventory::Loaded(rows) => Some(rows.len()),
                 _ => None,
             },
+            Source::Remote => self
+                .remote
+                .snapshot
+                .last_success
+                .map(|_| self.remote.snapshot.sandboxes.len()),
             Source::Cloud => self
                 .cloud
                 .snapshot
@@ -75,8 +122,9 @@ impl State {
 
     pub(super) fn stale(&self, source: Source) -> bool {
         match source {
+            Source::Remote => self.remote.snapshot.error.is_some(),
             Source::Cloud => self.cloud.snapshot.error.is_some(),
-            Source::Mac => self.cloud.enabled && self.refresh_failed.is_some(),
+            Source::Mac => self.combined() && self.refresh_failed.is_some(),
         }
     }
 }
@@ -91,6 +139,7 @@ impl Entry<'_> {
     pub fn selection(self) -> Selection {
         match self.source {
             Source::Mac => Selection::Local(self.sb.name.clone()),
+            Source::Remote => Selection::Remote(self.sb.id.clone()),
             Source::Cloud => Selection::Cloud(self.sb.id.clone()),
         }
     }
@@ -98,6 +147,7 @@ impl Entry<'_> {
     pub fn matches(self, selection: &Selection) -> bool {
         match selection {
             Selection::Local(name) => self.source == Source::Mac && *name == self.sb.name,
+            Selection::Remote(id) => self.source == Source::Remote && *id == self.sb.id,
             Selection::Cloud(id) => self.source == Source::Cloud && *id == self.sb.id,
         }
     }
@@ -105,14 +155,13 @@ impl Entry<'_> {
 
 pub(super) fn visible(s: &State) -> impl Iterator<Item = Entry<'_>> {
     let query = s.search.text.trim().to_lowercase();
-    [Source::Mac, Source::Cloud]
-        .into_iter()
+    s.sources()
         .filter(|&source| s.filters.source.is_none_or(|f| f == source))
         .flat_map(|source| {
             let list = match source {
                 Source::Mac => rows(s),
-                Source::Cloud if s.cloud.enabled => &s.cloud.snapshot.sandboxes,
-                Source::Cloud => &[],
+                Source::Remote => &s.remote.snapshot.sandboxes,
+                Source::Cloud => &s.cloud.snapshot.sandboxes,
             };
             list.iter().map(move |sb| Entry { source, sb })
         })
@@ -128,7 +177,9 @@ pub(super) fn visible(s: &State) -> impl Iterator<Item = Entry<'_>> {
                 || sb.workspaces.iter().any(|p| contains(p))
                 || contains(&sb.agent)
                 || Agent::from_id(&sb.agent).is_some_and(|a| contains(a.label()))
-                || (s.cloud.enabled && (contains(source.label()) || contains(&sb.id)))
+                || (source == Source::Remote
+                    && s.remote.config.as_ref().is_some_and(|h| contains(&h.alias)))
+                || (s.combined() && (contains(s.source_label(source)) || contains(&sb.id)))
         })
 }
 
@@ -136,6 +187,9 @@ pub(super) fn visible(s: &State) -> impl Iterator<Item = Entry<'_>> {
 /// picks a replacement automatically. A disappearing cloud row must not
 /// silently arm local actions on a sandbox with the same name.
 pub(super) fn reconcile(s: &mut State, first: bool) -> bool {
+    if s.selection_lost {
+        return false;
+    }
     if s.selected
         .as_ref()
         .is_some_and(|key| visible(s).any(|e| e.matches(key)))
@@ -143,11 +197,35 @@ pub(super) fn reconcile(s: &mut State, first: bool) -> bool {
         return true;
     }
     let previous = s.selected.take();
-    if first || (s.filtered() && (!s.cloud.enabled || previous.is_some())) {
+    if first || (s.filtered() && (!s.combined() || previous.is_some())) {
         let next = visible(s)
             .find(|e| previous.as_ref().is_none_or(|p| p.source() == e.source))
             .map(Entry::selection);
         s.selected = next;
     }
     false
+}
+
+// Only reconcile the source that answered. An external refresh must never
+// transfer a selection to a local row or steal it from a different host.
+pub(super) fn reconcile_source(s: &mut State, source: Source) {
+    if let Some(key) = &s.selected {
+        if key.source() == source && !visible(s).any(|entry| entry.matches(key)) {
+            s.lose_selection();
+        }
+        return;
+    }
+    // Wait for local inventory on startup. Once a selection has been lost,
+    // the next background reply must not decide what the user is viewing.
+    if s.selection_lost
+        || (matches!(s.inventory, Inventory::Loading)
+            && matches!(s.cli, Cli::Ready { .. } | Cli::Checking)
+            && s.filters.source.is_none())
+    {
+        return;
+    }
+    let next = visible(s)
+        .find(|e| e.source == source)
+        .map(Entry::selection);
+    s.selected = next;
 }

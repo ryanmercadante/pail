@@ -1,6 +1,6 @@
 //! A read-only source preview. Local sandbox controls live outside this page.
 
-use super::{settings, status};
+use super::{inventory::updated, settings, status};
 use pail_core::source::Snapshot;
 use rune::{El, col, text};
 use rune_kit::{Button, ButtonVariant, Kit, Switch};
@@ -175,50 +175,17 @@ pub fn details<S: 'static>(
         .parse::<jiff::Timestamp>()
         .map(|time| super::inventory::local_time(time, "%b %-d, %Y"))
         .unwrap_or_else(|_| sb.created_at.clone());
-    let mut fields = col().w_full();
-    for (label, value) in [
-        ("Source", "Docker Cloud"),
-        ("Agent", agent),
-        (
-            if stale { "Last status" } else { "Status" },
-            sb.status.as_str(),
-        ),
-        ("Created", created.as_str()),
-        ("Sandbox ID", sb.id.as_str()),
-    ] {
-        if value.is_empty() {
-            continue;
-        }
-        let state = label == "Status";
-        fields = fields.child(
-            rune::row()
-                .w_full()
-                .py(13.0)
-                .center_y()
-                .gap(8.0)
-                .border_sides([1.0, 0.0, 0.0, 0.0], k.c.border_muted)
-                .child(text(label).w(96.0).font(k.ty.ui).color(k.c.text_muted))
-                .child(if state {
-                    status::badge(value, k)
-                } else {
-                    text(value.to_owned())
-                        .font(if label == "Sandbox ID" {
-                            k.ty.mono
-                        } else {
-                            k.ty.ui
-                        })
-                        .color(k.c.text_base)
-                        .selectable(true)
-                        .wrap()
-                        .grow(1.0)
-                        .min_w(0.0)
-                }),
-        );
-    }
-    card.child(fields)
-}
-
-fn updated(snapshot: &Snapshot) -> Option<String> {
-    let time = jiff::Timestamp::try_from(snapshot.last_success?).ok()?;
-    Some(super::inventory::local_time(time, "%b %-d, %H:%M:%S"))
+    card.child(super::inventory::fields(
+        k,
+        &[
+            ("Source", "Docker Cloud"),
+            ("Agent", agent),
+            (
+                if stale { "Last status" } else { "Status" },
+                sb.status.as_str(),
+            ),
+            ("Created", created.as_str()),
+            ("Sandbox ID", sb.id.as_str()),
+        ],
+    ))
 }

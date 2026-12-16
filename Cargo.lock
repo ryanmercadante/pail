@@ -2264,6 +2264,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "pail-server"
+version = "0.0.0"
+dependencies = [
+ "pail-core",
+]
+
+[[package]]
 name = "parking"
 version = "2.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

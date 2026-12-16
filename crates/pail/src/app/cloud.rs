@@ -35,7 +35,7 @@ pub(super) fn toggle(s: &mut State) {
     if let Err(e) = s.prefs.set(ENABLED, &s.cloud.enabled) {
         eprintln!("pail: couldn't save settings: {e}");
     }
-    let destination = s.cloud.enabled.then_some(Source::Mac);
+    let destination = s.combined().then_some(Source::Mac);
     if let Some(draft) = s.draft_mut() {
         draft.destination = destination;
     }
@@ -43,8 +43,12 @@ pub(super) fn toggle(s: &mut State) {
         load(s);
     } else {
         s.cloud.clear();
-        s.filters = Filters::default();
-        if s.local_name().is_none() {
+        if !s.combined() || s.filters.source == Some(Source::Cloud) {
+            s.filters = Filters::default();
+        }
+        if matches!(s.selected, Some(Selection::Cloud(_)))
+            || (s.selected.is_none() && !s.selection_lost)
+        {
             let next = visible(s).next().map(Entry::selection);
             s.selected = next;
             s.hosts_collapsed = false;
@@ -71,6 +75,7 @@ pub(super) fn load(s: &mut State) {
             s.cloud.clear();
             s.cloud.snapshot.error =
                 Some("Docker Sandboxes is unavailable. Check your sbx installation.".into());
+            reconcile_source(s, Source::Cloud);
             return;
         }
         Cli::Ready { path, .. } => path.clone(),
@@ -104,17 +109,7 @@ fn record(s: &mut State, result: Result<Vec<Sandbox>, String>) {
         s.cloud.snapshot = Snapshot::default();
     }
     s.cloud.snapshot.record(result, SystemTime::now());
-    // Don't steal the selection on a slow answer or travel from cloud
-    // to local on a failed refresh. The local list wins on startup.
-    if s.local_name().is_none()
-        && (!matches!(s.inventory, Inventory::Loading) || s.filters.source == Some(Source::Cloud))
-    {
-        let next = visible(s)
-            .filter(|e| e.source == Source::Cloud)
-            .find(|e| s.selected.as_ref().is_none_or(|key| e.matches(key)))
-            .map(Entry::selection);
-        s.selected = next;
-    }
+    reconcile_source(s, Source::Cloud);
 }
 
 pub(super) fn access_error(message: &str) -> bool {

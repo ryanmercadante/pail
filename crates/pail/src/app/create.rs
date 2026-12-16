@@ -11,10 +11,9 @@ pub(super) fn new_sandbox(s: &mut State, tx: &mut Tx) {
     }
     let mut draft = Draft::new(s.host);
     draft.destination = s
-        .cloud
-        .enabled
+        .combined()
         .then_some(s.filters.source.unwrap_or(Source::Mac));
-    if draft.destination != Some(Source::Cloud) {
+    if matches!(draft.destination, None | Some(Source::Mac)) {
         tx.focus("new-name", false);
     }
     s.modal = Modal::NewSandbox(draft);
@@ -117,6 +116,7 @@ pub(super) fn finish_create(s: &mut State) -> Option<String> {
     s.search = TextEdit::default();
     s.hosts_collapsed = false;
     s.filters = Filters::default();
+    s.selection_lost = false;
     s.selected = Some(Selection::Local(name.clone()));
     Some(name)
 }

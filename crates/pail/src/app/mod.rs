@@ -15,6 +15,7 @@ mod network;
 mod policy_log;
 mod port;
 mod preferences;
+mod remote;
 mod scenes;
 mod sources;
 #[cfg(test)]
@@ -71,6 +72,7 @@ use view::*;
 struct Backend {
     check: fn() -> Cli,
     list: fn(&Path) -> Result<Vec<Sandbox>, String>,
+    list_remote: fn(&str) -> remote::Result,
     list_cloud: fn(&Path) -> Result<Vec<Sandbox>, String>,
     /// `sbx create`, for the request.
     create: fn(&Path, &Request) -> Result<(), String>,
@@ -115,6 +117,7 @@ struct Backend {
 const SBX: Backend = Backend {
     check: sbx::check,
     list: |path| Local { sbx: path }.list(),
+    list_remote: |alias| pail_core::cli::ssh::RemoteHost::new(alias)?.inventory(),
     list_cloud: |path| DockerCloud { sbx: path }.list(),
     create: sbx::create,
     is_repo: git::is_repo,
@@ -143,10 +146,13 @@ struct State {
     search: TextEdit,
     hosts_collapsed: bool,
     selected: Option<Selection>,
+    /// A vanished external row leaves the detail card empty until user input.
+    selection_lost: bool,
     filters: Filters,
     cli: Cli,
     inventory: Inventory,
     local_updated: Option<jiff::Timestamp>,
+    remote: remote::Remote,
     cloud: cloud::Cloud,
     /// Fences background answers: only the latest check's or listing's answer lands, so a slow
     /// older `sbx ls` can't overwrite a newer one.
@@ -346,7 +352,7 @@ fn refresh_card(s: &mut State) {
     refresh_blocked(s);
 }
 
-/// Local actions only. A cloud selection cannot resolve to a local sandbox.
+/// Local actions only. An external selection cannot resolve to a local sandbox.
 fn selected(s: &State) -> Option<&Sandbox> {
     s.local_name()
         .and_then(|name| rows(s).iter().find(|r| r.name == name))
@@ -396,10 +402,12 @@ fn app_with(backend: Backend) -> rune::App<State> {
                 search: TextEdit::default(),
                 hosts_collapsed: false,
                 selected: None,
+                selection_lost: false,
                 filters: Filters::default(),
                 cli: Cli::Checking,
                 inventory: Inventory::Loading,
                 local_updated: None,
+                remote: remote::Remote::saved(&prefs),
                 cloud: cloud::Cloud::saved(&prefs),
                 checks: Seq::default(),
                 listings: Seq::default(),
@@ -445,6 +453,7 @@ fn app_with(backend: Backend) -> rune::App<State> {
         .on_ready(move |_| {
             ready.update(|s, _| {
                 start_check(s);
+                remote::load(s);
                 find_host(s);
             })
         })
