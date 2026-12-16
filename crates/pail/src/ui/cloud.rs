@@ -13,12 +13,13 @@ pub fn page<S: 'static>(
     toggle: fn(&mut S),
     refresh: fn(&mut S),
 ) -> El {
+    const LABEL: &str = "Show cloud sandboxes (Preview)";
     let copy = col().gap(5.0)
-        .child(settings::title(k, "Show cloud sandboxes"))
+        .child(settings::title(k, LABEL))
         .child(settings::description(k,
             "Show your Docker Cloud sandboxes alongside This Mac in the sidebar. Cloud access is read-only."));
     let switch = Switch::new(enabled)
-        .label("Show cloud sandboxes")
+        .label(LABEL)
         .hide_label()
         .on_toggle(toggle)
         .build(k)

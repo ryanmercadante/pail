@@ -61,7 +61,7 @@ Management actions and sandbox creation remain local.
 
 ### Docker Cloud preview
 
-Turn on **Settings → Docker Cloud → Show cloud sandboxes** to see **This Mac**
+Turn on **Settings → Docker Cloud → Show cloud sandboxes (Preview)** to see **This Mac**
 and **Docker Cloud** together in the sidebar. The setting is off by default.
 Search across sources, choose a source under **All Sandboxes**, or filter
 by running or stopped status. The detail view identifies the source even when

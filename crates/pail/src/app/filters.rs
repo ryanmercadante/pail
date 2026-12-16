@@ -116,6 +116,11 @@ fn retry(s: &mut State, source: Source) {
 }
 
 pub(super) fn group(s: &State, k: &Kit, source: Source, count: usize) -> El {
+    let badge = match source {
+        Source::Mac => None,
+        Source::Remote => Some("SSH"),
+        Source::Cloud => Some("Preview"),
+    };
     let (id, loading, error) = match source {
         Source::Remote => (
             "remote",
@@ -173,8 +178,8 @@ pub(super) fn group(s: &State, k: &Kit, source: Source, count: usize) -> El {
                     .font(k.ty.small_medium)
                     .color(k.c.text_muted),
             )
-            .children((source == Source::Remote).then(|| {
-                text("SSH")
+            .children(badge.map(|label| {
+                text(label)
                     .font(k.ty.small)
                     .color(k.c.text_muted)
                     .px(4.0)
